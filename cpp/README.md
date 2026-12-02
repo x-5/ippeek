@@ -1,0 +1,40 @@
+# ippeek v2 (C++20 Rewrite)
+
+**English** | [简体中文](README.zh-CN.md)
+
+`ippeek v2` is a ground-up modern **C++20** re-architecture of `ippeek`: an ultra-lightweight IP query API server and **Active IP Reporter** designed for cloud instances, home routers, Proxmox LXC containers, and constrained Linux hosts.
+
+> Note: This C++20 implementation lives under `cpp/` on the `rewrite/cpp` branch while leaving the original Go codebase in the repository root completely untouched.
+
+## Highlights
+
+- **Single Zero-Heavy-Dependency Codebase**: Eliminates the Go `std`/`tiny` split. JSON, TOML, HTTP/1.1 Server & Client, interface-bound non-blocking UDP DNS, and FIPS 180-4 SHA-256 / RFC 2104 HMAC-SHA256 are built natively in C++20.
+  - **No-TLS minimal build (`MinSizeRel`, `IPPEEK_ENABLE_TLS=OFF`)**: **447 KB** un-UPX'd binary depending only on system `libc`/`libstdc++`.
+  - **OpenSSL TLS build (`IPPEEK_ENABLE_TLS=ON`, auto-detected)**: Native HTTPS external probing and HTTPS webhook reporting with strict `SSL_VERIFY_PEER`, SNI, and hostname verification.
+- **Linux Native Async Engine**:
+  - Non-blocking `epoll` HTTP/1.1 Reactor with strictly acyclic 3-tier thread pools (`http_pool` -> `resolver_pool` -> `probe_pool`), eliminating nested thread-pool starvation deadlocks.
+  - Primary interface/address/route enumeration via Linux `NETLINK_ROUTE` (full 32-bit `IFA_FLAGS` filtering `DEPRECATED`/`TENTATIVE`/`DADFAILED` plus default-route detection), with automatic `getifaddrs()` + `/proc/net/if_inet6` fallback.
+- **Strict Anti-Leak Binding & Global Best-Address Selection**:
+  - Full IANA IPv4/IPv6 reserved CIDR classification (including `0.0.0.0/8`, CGNAT, NAT64, 6to4, ULA, Site-Local, `3fff::/20`).
+  - Cross-interface global address scoring (stable public > temporary public > stable private > loopback > link-local; default-route > physical > virtual).
+  - Applies `SO_BINDTODEVICE` + `bind(local_ip)` to both TCP probes and UDP DNS queries; never leaks to the default route when an explicit interface lacks `CAP_NET_RAW` and has no routable local IP.
+- **Redesigned `/api/v1/*` API + Legacy `/ip` Compatibility**:
+  - Multi-channel constant-time multi-token auth (`Authorization: Bearer`, `X-API-Key`, optional `?token=`).
+  - Stealth 444 zero-byte drop mode (default) or standard RESTful error responses (`stealth_mode = false`).
+  - Trusted-proxy CIDR whitelist, dual-layer connection limits, per-IP QPS token bucket, and `refresh=1` cooldown protection.
+- **Active Reporter (`server` / `agent` / `hybrid` Modes)**:
+  - Pure `agent` mode opens zero listening sockets (zero inbound attack surface).
+  - Real-time Linux Netlink change watcher with sliding debounce + periodic checks + heartbeats.
+  - Multi-target HTTP/HTTPS JSON webhooks with Bearer tokens, custom headers, **HMAC-SHA256 anti-replay signing**, per-target `egress_iface`, exponential backoff with jitter, **Latest-Wins** coalescing, TOML config, and `SIGHUP` zero-downtime hot reload.
+
+## Build & Test
+
+```bash
+cd cpp
+make test         # Release + OpenSSL TLS + all 6 CTest suites
+make test-notls   # MinSizeRel zero-external-dep build (~447 KB) + tests
+make test-asan    # Debug + AddressSanitizer + UndefinedBehaviorSanitizer + tests
+make test-all     # Run all 3 matrices
+```
+
+See [config.example.toml](config.example.toml) and [README.zh-CN.md](README.zh-CN.md) for complete API, webhook signature, and deployment reference.

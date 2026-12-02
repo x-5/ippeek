@@ -1,0 +1,112 @@
+# ippeek v2 (C++20) 完整配置示例
+# 配置优先级: 默认值 < 本 TOML 文件 < 环境变量 (IPPEEK_*) < CLI 参数
+# 修改本文件后可向进程发送 SIGHUP 实现无停机热重载（Token 轮换 / 限流 / 探测源 / 上报目标）
+
+# 运行模式:
+#   "server" - 仅提供 HTTP API 查询服务
+#   "agent"  - 纯主动上报模式（不监听任何入站端口，入站攻击面为 0）
+#   "hybrid" - 同时运行 HTTP API 服务与主动上报引擎
+mode = "hybrid"
+
+# 节点唯一标识（留空则自动使用系统 hostname）
+node_id = "node-example-01"
+
+# 日志配置
+log_level = "info"     # debug | info | warn | error
+log_format = "text"    # text | json
+
+# 有界后台工作线程数（用于外部探测与并发解析）
+worker_threads = 4
+
+[server]
+listen = ":8080"
+
+# 鉴权 Token 列表（支持多 Token 无停机轮换；均使用常量时间全量比对）
+tokens = [
+  "REPLACE_WITH_PRIMARY_SECRET",
+  "REPLACE_WITH_OLD_SECRET_DURING_ROTATION"
+]
+
+# 隐身反扫描模式：为 true 时，非法路径/方法/鉴权/参数/畸形头全部 444 静默 0 字节断连
+# 为 false 时返回标准 RESTful 状态码（400/401/404/405/429）与 JSON 错误体
+stealth_mode = true
+
+# 是否启用旧版 Go 兼容路由 GET/HEAD /ip
+enable_legacy_route = true
+
+# 是否允许通过 URL Query ?token=... 传参（建议纯新客户端迁移至 Authorization: Bearer 后关闭）
+allow_query_token = true
+
+# 是否允许 /api/v1/health 免鉴权访问（公网隐身部署建议保持 false）
+public_health = false
+
+# 反向代理信任配置：仅当 TCP 对端 IP 命中 trusted_proxies CIDR 时才解析 X-Forwarded-For / X-Real-IP
+trust_proxy = false
+trusted_proxies = ["127.0.0.1/32", "::1/128"]
+
+# 是否静默 444 丢弃日志（不影响正常访问日志）
+quiet_drops = false
+
+# 超时保护
+read_header_timeout = "2s"
+request_timeout = "10s"
+idle_timeout = "30s"
+shutdown_timeout = "5s"
+
+# 双层并发限流 + 应用层 QPS 令牌桶 + refresh=1 冷却保护
+max_concurrent_conns = 128
+max_conns_per_ip = 8
+qps_per_ip = 10.0
+qps_burst = 20
+drop_on_rate_limit = false
+refresh_cooldown = "5s"
+
+[probe]
+cache_ttl = "60s"
+timeout = "3s"
+total_budget = "9s"
+max_cache_entries = 256
+
+v4_probes = [
+  "http://4.ipw.cn",
+  "http://ip.3322.net",
+  "http://api4.ipify.org",
+  "http://ipv4.icanhazip.com"
+]
+
+v6_probes = [
+  "http://6.ipw.cn",
+  "http://api6.ipify.org",
+  "http://ipv6.icanhazip.com"
+]
+
+[report]
+enabled = true
+watch_netlink = true
+debounce = "3s"
+default_check_interval = "60s"
+default_heartbeat_interval = "30m"
+report_on_startup = true
+
+[[report.targets]]
+name = "primary-webhook"
+url = "https://collector.example.com/api/v1/ip-report"
+method = "POST"
+iface = ""                   # 监控网卡名，留空表示自动选优
+egress_iface = ""            # 上报请求强制绑定的出站网卡（多 WAN 场景防走错线路）
+ip_version = "all"           # all | 4 | 6
+source = "auto"              # auto | local | external
+include_interfaces = false   # 是否附带完整网卡列表
+auth_bearer = "REPLACE_WITH_WEBHOOK_TOKEN"
+hmac_secret = "REPLACE_WITH_HMAC_SECRET"
+check_interval = "60s"
+heartbeat_interval = "30m"
+timeout = "5s"
+max_retries = 5
+retry_base_delay = "2s"
+retry_max_delay = "60s"
+tls_verify = true
+# ca_file = "/etc/ssl/certs/ca-certificates.crt"
+
+[report.targets.headers]
+X-Environment = "production"

@@ -1,0 +1,22 @@
+[Unit]
+Description=ippeek v2 (C++20) IP Query & Active Reporter Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ippeek
+Group=ippeek
+EnvironmentFile=-/etc/ippeek/ippeek.env
+ExecStart=/usr/local/bin/ippeek -config /etc/ippeek/config.toml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+
+# Compatible with unprivileged Proxmox / LXC containers (avoids ProtectSystem/PrivateTmp 226/NAMESPACE errors)
+AmbientCapabilities=CAP_NET_RAW CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
