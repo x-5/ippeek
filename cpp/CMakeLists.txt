@@ -10,10 +10,15 @@ option(IPPEEK_BUILD_TESTS "Build ippeek unit and integration tests" ON)
 option(IPPEEK_ENABLE_ASAN "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(IPPEEK_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
 option(IPPEEK_ENABLE_LTO "Enable Link Time Optimization for release builds" OFF)
+option(IPPEEK_STATIC_LINK "Build fully static ippeek executable (for Alpine/musl releases)" OFF)
 set(IPPEEK_ENABLE_TLS "AUTO" CACHE STRING "Enable OpenSSL TLS support (AUTO, ON, OFF)")
 set_property(CACHE IPPEEK_ENABLE_TLS PROPERTY STRINGS AUTO ON OFF)
 
 set(IPPEEK_VERSION_STRING "${PROJECT_VERSION}-cpp" CACHE STRING "Version string reported by ippeek")
+
+if(IPPEEK_STATIC_LINK)
+    set(OPENSSL_USE_STATIC_LIBS ON)
+endif()
 
 # Resolve TLS setting
 set(IPPEEK_USE_OPENSSL OFF)
@@ -31,6 +36,7 @@ endif()
 
 message(STATUS "ippeek version: ${IPPEEK_VERSION_STRING}")
 message(STATUS "ippeek TLS (OpenSSL): ${IPPEEK_USE_OPENSSL}")
+message(STATUS "ippeek static link: ${IPPEEK_STATIC_LINK}")
 
 find_package(Threads REQUIRED)
 
@@ -121,6 +127,11 @@ endif()
 if(CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
     target_compile_options(ippeek_core PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(ippeek PRIVATE -Wl,--gc-sections -s)
+endif()
+
+if(IPPEEK_STATIC_LINK)
+    target_compile_options(ippeek_core PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(ippeek PRIVATE -static -Wl,--gc-sections -s)
 endif()
 
 if(IPPEEK_BUILD_TESTS)

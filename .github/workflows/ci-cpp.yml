@@ -8,10 +8,12 @@ on:
     paths:
       - "cpp/**"
       - ".github/workflows/ci-cpp.yml"
+      - ".github/workflows/release-cpp.yml"
   pull_request:
     paths:
       - "cpp/**"
       - ".github/workflows/ci-cpp.yml"
+      - ".github/workflows/release-cpp.yml"
   workflow_dispatch:
 
 permissions:
@@ -167,3 +169,57 @@ jobs:
             -t "ippeek-cpp:${{ matrix.name }}" \
             cpp
           docker run --rm "ippeek-cpp:${{ matrix.name }}" -version
+
+  static-release-check:
+    name: Static Alpine Release Smoke (amd64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build & E2E verify fully static TLS and no-TLS binaries
+        run: |
+          set -euo pipefail
+          mkdir -p static-out
+          VER="ci-${GITHUB_SHA::7}-cpp"
+          docker run --rm \
+            -v "${PWD}/cpp:/src:ro" \
+            -v "${PWD}/static-out:/out" \
+            -e VER="${VER}" \
+            alpine:3.20 sh -c '
+              set -euo pipefail
+              apk add --no-cache \
+                g++ cmake ninja linux-headers file \
+                openssl-dev openssl-libs-static
+
+              for pair in "tls:ON" "notls:OFF"; do
+                label="${pair%%:*}"
+                tls="${pair##*:}"
+                cmake -S /src -B "/tmp/b-${label}" -G Ninja \
+                  -DCMAKE_BUILD_TYPE=MinSizeRel \
+                  -DIPPEEK_ENABLE_TLS="${tls}" \
+                  -DIPPEEK_STATIC_LINK=ON \
+                  -DIPPEEK_BUILD_TESTS=OFF \
+                  -DIPPEEK_VERSION_STRING="${VER}"
+                cmake --build "/tmp/b-${label}" --target ippeek
+                cp "/tmp/b-${label}/ippeek" "/out/ippeek-cpp-${label}-linux-amd64"
+                chmod 0755 "/out/ippeek-cpp-${label}-linux-amd64"
+                file "/out/ippeek-cpp-${label}-linux-amd64" | tee /tmp/f.txt
+                grep -qi "static" /tmp/f.txt
+                "/out/ippeek-cpp-${label}-linux-amd64" -version
+              done
+            '
+
+          UPX_VERSION="5.0.2"
+          curl -fsSL "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-amd64_linux.tar.xz" -o /tmp/upx.tar.xz
+          tar -xJf /tmp/upx.tar.xz -C /tmp
+          sudo install -m 0755 "/tmp/upx-${UPX_VERSION}-amd64_linux/upx" /usr/local/bin/upx
+          cp -f ./static-out/ippeek-cpp-notls-linux-amd64 ./static-out/ippeek-cpp-notls-upx-linux-amd64
+          upx --best --lzma -q ./static-out/ippeek-cpp-notls-upx-linux-amd64
+
+          ls -lh static-out/
+          python3 cpp/scripts/e2e_smoke.py ./static-out/ippeek-cpp-tls-linux-amd64
+          python3 cpp/scripts/e2e_smoke.py ./static-out/ippeek-cpp-notls-linux-amd64
+          python3 cpp/scripts/e2e_smoke.py ./static-out/ippeek-cpp-notls-upx-linux-amd64
+
+

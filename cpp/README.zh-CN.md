@@ -178,3 +178,14 @@ make docker-image
 docker run --rm --net=host -v "$PWD/config.example.toml:/etc/ippeek/config.toml:ro" \
   ippeek-cpp:latest -config /etc/ippeek/config.toml
 ```
+
+---
+
+## CI 与自动发布（GitHub Actions）
+
+- **CI 工作流（`.github/workflows/ci-cpp.yml`）**：覆盖 GCC/Clang、TLS/无 TLS（含零外部库与 `< 1 MB` 体积门禁）、ASan+UBSan、TSan、Docker 双变体及 Alpine 3.20 全静态 + UPX 活体端到端冒烟验证。
+- **自动发布工作流（`.github/workflows/release-cpp.yml`）**：与原 Go 版 `v*` 发布完全隔离，推送 `cpp-v*` 标签（例如 `git tag cpp-v2.0.0 && git push origin cpp-v2.0.0`）或在 Actions 页面手动 `workflow_dispatch`（支持 `dry_run` 演练与 `prerelease` 预发布标记）后自动：
+  1. 执行 Release/ASan 全套单元测试与活体端到端门禁；
+  2. 在 Alpine 3.20 中交叉编译 **`linux-amd64` / `linux-arm64` / `linux-armv7` / `linux-riscv64`** 的 100% 全静态 `tls` 与 `notls` 二进制；
+  3. 生成 `amd64`/`arm64`/`armv7` 的 `notls-upx` 压缩版、部署配置包 `ippeek-cpp-deploy-<tag>.tar.gz` 与 `checksums.txt` 并发布至 GitHub Release。
+

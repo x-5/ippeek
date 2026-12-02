@@ -1,0 +1,249 @@
+name: Release (C++20)
+
+on:
+  push:
+    tags:
+      - "cpp-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. cpp-v2.0.0)"
+        required: true
+        type: string
+      ref:
+        description: "Git ref/branch to build (defaults to tag or current branch)"
+        required: false
+        type: string
+        default: ""
+      prerelease:
+        description: "Mark GitHub Release as pre-release"
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: "Build, verify, and upload artifacts without publishing a GitHub Release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-cpp-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Pre-Release Verification
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || inputs.tag || github.ref }}
+
+      - name: Install build & test dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build libssl-dev curl python3
+
+      - name: Build & test Release + TLS
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          cmake -S cpp -B cpp/build-release -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DIPPEEK_ENABLE_TLS=ON \
+            -DIPPEEK_VERSION_STRING="${TAG}"
+          cmake --build cpp/build-release
+          ctest --test-dir cpp/build-release --output-on-failure
+          python3 cpp/scripts/e2e_smoke.py ./cpp/build-release/ippeek
+
+      - name: Build & test ASan + UBSan
+        run: |
+          set -euo pipefail
+          cmake -S cpp -B cpp/build-asan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DIPPEEK_ENABLE_ASAN=ON \
+            -DIPPEEK_ENABLE_TLS=ON
+          cmake --build cpp/build-asan
+          ctest --test-dir cpp/build-asan --output-on-failure
+          python3 cpp/scripts/e2e_smoke.py ./cpp/build-asan/ippeek
+
+      - name: Validate deploy script syntax
+        run: bash -n cpp/deploy/install-cpp.sh
+
+  build-static:
+    name: Static Build (${{ matrix.arch }})
+    needs: verify
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: linux-amd64
+            platform: linux/amd64
+          - arch: linux-arm64
+            platform: linux/arm64
+          - arch: linux-armv7
+            platform: linux/arm/v7
+          - arch: linux-riscv64
+            platform: linux/riscv64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || inputs.tag || github.ref }}
+
+      - name: Set up QEMU for cross-architecture builds
+        if: ${{ matrix.platform != 'linux/amd64' }}
+        uses: docker/setup-qemu-action@v3
+
+      - name: Build fully static TLS & no-TLS binaries in Alpine 3.20
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          ARCH: ${{ matrix.arch }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-staging
+
+          docker run --rm \
+            --platform "${PLATFORM}" \
+            -v "${PWD}/cpp:/src:ro" \
+            -v "${PWD}/release-staging:/out" \
+            -e TAG="${TAG}" \
+            -e ARCH="${ARCH}" \
+            alpine:3.20 sh -c '
+              set -euo pipefail
+              apk add --no-cache \
+                g++ cmake ninja linux-headers file \
+                openssl-dev openssl-libs-static
+
+              build_variant() {
+                local label="$1" tls="$2"
+                local bdir="/tmp/build-${label}"
+                cmake -S /src -B "${bdir}" -G Ninja \
+                  -DCMAKE_BUILD_TYPE=MinSizeRel \
+                  -DIPPEEK_ENABLE_TLS="${tls}" \
+                  -DIPPEEK_STATIC_LINK=ON \
+                  -DIPPEEK_BUILD_TESTS=OFF \
+                  -DIPPEEK_VERSION_STRING="${TAG}"
+                cmake --build "${bdir}" --target ippeek
+                local out="/out/ippeek-cpp-${label}-${ARCH}"
+                cp "${bdir}/ippeek" "${out}"
+                chmod 0755 "${out}"
+                file "${out}" | tee /tmp/file_info.txt
+                grep -qi "static" /tmp/file_info.txt
+                "${out}" -version
+              }
+
+              build_variant "tls" "ON"
+              build_variant "notls" "OFF"
+              ls -lh /out/
+            '
+
+      - name: Run live E2E smoke test on static amd64 binaries
+        if: ${{ matrix.arch == 'linux-amd64' }}
+        run: |
+          set -euo pipefail
+          python3 cpp/scripts/e2e_smoke.py ./release-staging/ippeek-cpp-tls-linux-amd64
+          python3 cpp/scripts/e2e_smoke.py ./release-staging/ippeek-cpp-notls-linux-amd64
+
+      - name: Upload static binaries for ${{ matrix.arch }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: static-${{ matrix.arch }}
+          path: release-staging/ippeek-cpp-*
+          if-no-files-found: error
+
+  publish-release:
+    name: Package & Publish Release
+    needs: build-static
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || inputs.tag || github.ref }}
+
+      - name: Download all static artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: static-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Install UPX 5.0.2
+        run: |
+          set -euo pipefail
+          UPX_VERSION="5.0.2"
+          curl -fsSL "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-amd64_linux.tar.xz" -o /tmp/upx.tar.xz
+          tar -xJf /tmp/upx.tar.xz -C /tmp
+          sudo install -m 0755 "/tmp/upx-${UPX_VERSION}-amd64_linux/upx" /usr/local/bin/upx
+          upx --version
+
+      - name: Create UPX compressed variants, deploy bundle, and checksums
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          chmod 0755 release-assets/ippeek-cpp-*
+
+          for arch in linux-amd64 linux-arm64 linux-armv7; do
+            src="release-assets/ippeek-cpp-notls-${arch}"
+            dst="release-assets/ippeek-cpp-notls-upx-${arch}"
+            cp -f "${src}" "${dst}"
+            upx --best --lzma -q "${dst}"
+          done
+
+          # Smoke-check compressed amd64 binary
+          ./release-assets/ippeek-cpp-notls-upx-linux-amd64 -version
+          python3 cpp/scripts/e2e_smoke.py ./release-assets/ippeek-cpp-notls-upx-linux-amd64
+
+          # Bundle example TOML config and systemd deployment files
+          tar -czf "release-assets/ippeek-cpp-deploy-${TAG}.tar.gz" \
+            -C cpp \
+            config.example.toml \
+            deploy/ippeek-cpp.service \
+            deploy/install-cpp.sh \
+            README.md \
+            README.zh-CN.md
+
+          (cd release-assets && sha256sum ippeek-cpp-* > checksums.txt)
+          ls -lh release-assets/
+          cat release-assets/checksums.txt
+
+      - name: Upload bundled release assets artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ippeek-cpp-release-assets
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          PRERELEASE: ${{ inputs.prerelease || false }}
+        run: |
+          set -euo pipefail
+          PRERELEASE_FLAG=""
+          if [ "${PRERELEASE}" = "true" ]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "ippeek C++20 ${TAG}" \
+              --generate-notes \
+              ${PRERELEASE_FLAG}
+          fi
