@@ -1,0 +1,169 @@
+name: CI (C++20)
+
+on:
+  push:
+    branches:
+      - "rewrite/cpp"
+      - "master"
+    paths:
+      - "cpp/**"
+      - ".github/workflows/ci-cpp.yml"
+  pull_request:
+    paths:
+      - "cpp/**"
+      - ".github/workflows/ci-cpp.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cpp-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Test (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc-release-tls
+            cxx: g++
+            build_type: Release
+            enable_tls: "ON"
+            check_notls_size: false
+          - name: gcc-minsizerel-notls
+            cxx: g++
+            build_type: MinSizeRel
+            enable_tls: "OFF"
+            check_notls_size: true
+          - name: clang-release-tls
+            cxx: clang++
+            build_type: Release
+            enable_tls: "ON"
+            check_notls_size: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build libssl-dev curl python3 clang
+
+      - name: Configure and build
+        env:
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          VER="ci-${GITHUB_SHA::7}-cpp"
+          cmake -S cpp -B cpp/build -G Ninja \
+            -DCMAKE_BUILD_TYPE="${{ matrix.build_type }}" \
+            -DIPPEEK_ENABLE_TLS="${{ matrix.enable_tls }}" \
+            -DIPPEEK_VERSION_STRING="${VER}"
+          cmake --build cpp/build
+
+      - name: Run CTest unit & integration suites
+        run: |
+          set -euo pipefail
+          ctest --test-dir cpp/build --output-on-failure
+
+      - name: Verify zero-external-dep binary & size gate (no-TLS)
+        if: ${{ matrix.check_notls_size }}
+        run: |
+          set -euo pipefail
+          ls -lh cpp/build/ippeek
+          ldd cpp/build/ippeek
+          if ldd cpp/build/ippeek | grep -E 'libssl|libcrypto'; then
+            echo "ERROR: no-TLS build unexpectedly linked OpenSSL" >&2
+            exit 1
+          fi
+          BIN_SIZE=$(stat -c%s cpp/build/ippeek)
+          echo "ippeek (MinSizeRel, no-TLS) size: ${BIN_SIZE} bytes"
+          if [ "${BIN_SIZE}" -ge 1048576 ]; then
+            echo "ERROR: no-TLS binary (${BIN_SIZE} bytes) exceeds 1 MB gate" >&2
+            exit 1
+          fi
+
+      - name: Validate deployment script & run live E2E smoke test
+        run: |
+          set -euo pipefail
+          bash -n cpp/deploy/install-cpp.sh
+          python3 cpp/scripts/e2e_smoke.py ./cpp/build/ippeek
+
+  sanitizers:
+    name: Sanitizer (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: asan-ubsan
+            flag: -DIPPEEK_ENABLE_ASAN=ON
+            run_e2e: true
+          - name: tsan
+            flag: -DIPPEEK_ENABLE_TSAN=ON
+            run_e2e: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build libssl-dev curl python3
+
+      - name: Configure and build with ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          cmake -S cpp -B cpp/build-san -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DIPPEEK_ENABLE_TLS=ON \
+            ${{ matrix.flag }}
+          cmake --build cpp/build-san
+
+      - name: Run CTest under ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          ctest --test-dir cpp/build-san --output-on-failure
+
+      - name: Run live E2E smoke test under ASan/LSan
+        if: ${{ matrix.run_e2e }}
+        run: |
+          set -euo pipefail
+          python3 cpp/scripts/e2e_smoke.py ./cpp/build-san/ippeek
+
+  docker:
+    name: Docker Build (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: tls-on
+            enable_tls: "ON"
+          - name: tls-off
+            enable_tls: "OFF"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and smoke-test Docker image
+        run: |
+          set -euo pipefail
+          VER="ci-${GITHUB_SHA::7}-cpp"
+          docker build \
+            --build-arg ENABLE_TLS="${{ matrix.enable_tls }}" \
+            --build-arg VERSION="${VER}" \
+            -t "ippeek-cpp:${{ matrix.name }}" \
+            cpp
+          docker run --rm "ippeek-cpp:${{ matrix.name }}" -version
