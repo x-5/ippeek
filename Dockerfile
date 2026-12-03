@@ -1,31 +1,33 @@
 # syntax=docker/dockerfile:1
+FROM alpine:3.20 AS builder
 
-FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS builder
+ARG ENABLE_TLS=ON
+ARG VERSION=2.0.0-cpp
 
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
-ARG TARGETARM
-ARG BUILD_TAGS=""
-ARG VERSION="dev"
-ARG USE_UPX="false"
-
-RUN if [ "${USE_UPX}" = "true" ]; then apk add --no-cache upx; fi
+RUN apk add --no-cache \
+    g++ \
+    cmake \
+    ninja \
+    linux-headers \
+    openssl-dev \
+    openssl-libs-static
 
 WORKDIR /src
-COPY go.mod *.go ./
+COPY . /src
 
-RUN set -e; \
-    TAGS_FLAG=""; \
-    if [ -n "${BUILD_TAGS}" ]; then TAGS_FLAG="-tags=${BUILD_TAGS}"; fi; \
-    CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" GOARM="${TARGETARM}" \
-    go build -trimpath ${TAGS_FLAG} \
-      -ldflags="-s -w -X main.version=${VERSION}" \
-      -o /out/ippeek .; \
-    if [ "${USE_UPX}" = "true" ]; then upx --best --lzma /out/ippeek || true; fi
+RUN cmake -S /src -B /build -G Ninja \
+    -DCMAKE_BUILD_TYPE=MinSizeRel \
+    -DIPPEEK_ENABLE_TLS=${ENABLE_TLS} \
+    -DIPPEEK_BUILD_TESTS=OFF \
+    -DIPPEEK_VERSION_STRING="${VERSION}" && \
+    cmake --build /build --target ippeek && \
+    strip /build/ippeek
 
-FROM scratch
-COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
-COPY --from=builder /out/ippeek /ippeek
+FROM alpine:3.20
+RUN apk add --no-cache ca-certificates libstdc++ libssl3 libcrypto3 && \
+    addgroup -S ippeek && adduser -S -G ippeek ippeek
 
+COPY --from=builder /build/ippeek /usr/local/bin/ippeek
+USER ippeek
 EXPOSE 8080
-ENTRYPOINT ["/ippeek"]
+ENTRYPOINT ["/usr/local/bin/ippeek"]

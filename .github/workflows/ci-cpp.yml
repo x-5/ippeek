@@ -5,15 +5,7 @@ on:
     branches:
       - "rewrite/cpp"
       - "master"
-    paths:
-      - "cpp/**"
-      - ".github/workflows/ci-cpp.yml"
-      - ".github/workflows/release-cpp.yml"
   pull_request:
-    paths:
-      - "cpp/**"
-      - ".github/workflows/ci-cpp.yml"
-      - ".github/workflows/release-cpp.yml"
   workflow_dispatch:
 
 permissions:
@@ -64,28 +56,28 @@ jobs:
         run: |
           set -euo pipefail
           VER="ci-${GITHUB_SHA::7}-cpp"
-          cmake -S cpp -B cpp/build -G Ninja \
+          cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE="${{ matrix.build_type }}" \
             -DIPPEEK_ENABLE_TLS="${{ matrix.enable_tls }}" \
             -DIPPEEK_VERSION_STRING="${VER}"
-          cmake --build cpp/build
+          cmake --build build
 
       - name: Run CTest unit & integration suites
         run: |
           set -euo pipefail
-          ctest --test-dir cpp/build --output-on-failure
+          ctest --test-dir build --output-on-failure
 
       - name: Verify zero-external-dep binary & size gate (no-TLS)
         if: ${{ matrix.check_notls_size }}
         run: |
           set -euo pipefail
-          ls -lh cpp/build/ippeek
-          ldd cpp/build/ippeek
-          if ldd cpp/build/ippeek | grep -E 'libssl|libcrypto'; then
+          ls -lh build/ippeek
+          ldd build/ippeek
+          if ldd build/ippeek | grep -E 'libssl|libcrypto'; then
             echo "ERROR: no-TLS build unexpectedly linked OpenSSL" >&2
             exit 1
           fi
-          BIN_SIZE=$(stat -c%s cpp/build/ippeek)
+          BIN_SIZE=$(stat -c%s build/ippeek)
           echo "ippeek (MinSizeRel, no-TLS) size: ${BIN_SIZE} bytes"
           if [ "${BIN_SIZE}" -ge 1048576 ]; then
             echo "ERROR: no-TLS binary (${BIN_SIZE} bytes) exceeds 1 MB gate" >&2
@@ -95,8 +87,8 @@ jobs:
       - name: Validate deployment script & run live E2E smoke test
         run: |
           set -euo pipefail
-          bash -n cpp/deploy/install-cpp.sh
-          python3 cpp/scripts/e2e_smoke.py ./cpp/build/ippeek
+          bash -n deploy/install-cpp.sh
+          python3 scripts/e2e_smoke.py ./build/ippeek
 
   sanitizers:
     name: Sanitizer (${{ matrix.name }})
@@ -126,22 +118,22 @@ jobs:
       - name: Configure and build with ${{ matrix.name }}
         run: |
           set -euo pipefail
-          cmake -S cpp -B cpp/build-san -G Ninja \
+          cmake -S . -B build-san -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
             -DIPPEEK_ENABLE_TLS=ON \
             ${{ matrix.flag }}
-          cmake --build cpp/build-san
+          cmake --build build-san
 
       - name: Run CTest under ${{ matrix.name }}
         run: |
           set -euo pipefail
-          ctest --test-dir cpp/build-san --output-on-failure
+          ctest --test-dir build-san --output-on-failure
 
       - name: Run live E2E smoke test under ASan/LSan
         if: ${{ matrix.run_e2e }}
         run: |
           set -euo pipefail
-          python3 cpp/scripts/e2e_smoke.py ./cpp/build-san/ippeek
+          python3 scripts/e2e_smoke.py ./build-san/ippeek
 
   docker:
     name: Docker Build (${{ matrix.name }})
@@ -167,7 +159,7 @@ jobs:
             --build-arg ENABLE_TLS="${{ matrix.enable_tls }}" \
             --build-arg VERSION="${VER}" \
             -t "ippeek-cpp:${{ matrix.name }}" \
-            cpp
+            .
           docker run --rm "ippeek-cpp:${{ matrix.name }}" -version
 
   static-release-check:
@@ -183,7 +175,7 @@ jobs:
           mkdir -p static-out
           VER="ci-${GITHUB_SHA::7}-cpp"
           docker run --rm \
-            -v "${PWD}/cpp:/src:ro" \
+            -v "${PWD}:/src:ro" \
             -v "${PWD}/static-out:/out" \
             -e VER="${VER}" \
             alpine:3.20 sh -c '
@@ -218,8 +210,6 @@ jobs:
           upx --best --lzma -q ./static-out/ippeek-cpp-notls-upx-linux-amd64
 
           ls -lh static-out/
-          python3 cpp/scripts/e2e_smoke.py ./static-out/ippeek-cpp-tls-linux-amd64
-          python3 cpp/scripts/e2e_smoke.py ./static-out/ippeek-cpp-notls-linux-amd64
-          python3 cpp/scripts/e2e_smoke.py ./static-out/ippeek-cpp-notls-upx-linux-amd64
-
-
+          python3 scripts/e2e_smoke.py ./static-out/ippeek-cpp-tls-linux-amd64
+          python3 scripts/e2e_smoke.py ./static-out/ippeek-cpp-notls-linux-amd64
+          python3 scripts/e2e_smoke.py ./static-out/ippeek-cpp-notls-upx-linux-amd64

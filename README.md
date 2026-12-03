@@ -1,105 +1,39 @@
-# ippeek
+# ippeek v2 (C++20 Rewrite)
 
 **English** | [简体中文](README.zh-CN.md)
 
-An ultra-minimal, zero-dependency Go IP query API server featuring strict network interface binding, smart public IPv4/IPv6 resolution, plain-text/JSON dual output formats, and **444 connection-level 0-byte drop** for all non-conforming requests.
+`ippeek v2` is a ground-up modern **C++20** re-architecture of `ippeek`: an ultra-lightweight IP query API server and **Active IP Reporter** designed for cloud instances, home routers, Proxmox LXC containers, and constrained Linux hosts.
 
-## Architecture Overview
+> Note: This `rewrite/cpp` branch is a pure C++20 codebase (the original Go v1 implementation remains preserved on `master`).
 
-```text
-Client ──GET /ip?token=...──▶ Strict Validation (path / method / query allowlist / constant-time multi-token)
-                                │
-                  Invalid ──────┴──────▶ 444 Connection Drop (0 bytes, immediate TCP close)
-                                │
-                    Valid ──────▼
-                           Smart Resolver
-                           ├─ source=local    → Read interface IP directly (including private IPs)
-                           ├─ source=auto     → Prefer stable public IP on interface (skip RFC1918/CGNAT/ULA/deprecated)
-                           │                    Fall back to external probes (TTL cache + singleflight)
-                           └─ source=external → Force external probe (strict outbound iface binding)
-                                │
-                                ▼
-                  format=text (raw IP) / format=json (full metadata)
-```
+## Highlights
 
-### Build Editions & Release Variants
+- **Single Zero-Heavy-Dependency Codebase**: Eliminates the Go `std`/`tiny` split. JSON, TOML, HTTP/1.1 Server & Client, interface-bound non-blocking UDP DNS, and FIPS 180-4 SHA-256 / RFC 2104 HMAC-SHA256 are built natively in C++20.
+  - **No-TLS minimal build (`MinSizeRel`, `IPPEEK_ENABLE_TLS=OFF`)**: **447 KB** un-UPX'd binary depending only on system `libc`/`libstdc++` (Alpine fully static UPX build is **389 KB**).
+  - **OpenSSL TLS build (`IPPEEK_ENABLE_TLS=ON`, auto-detected)**: Native HTTPS external probing and HTTPS webhook reporting with strict `SSL_VERIFY_PEER`, SNI, and hostname verification.
+- **Linux Native Async Engine**:
+  - Non-blocking `epoll` HTTP/1.1 Reactor with strictly acyclic 3-tier thread pools (`http_pool` -> `resolver_pool` -> `probe_pool`), eliminating nested thread-pool starvation deadlocks.
+  - Primary interface/address/route enumeration via Linux `NETLINK_ROUTE` (full 32-bit `IFA_FLAGS` filtering `DEPRECATED`/`TENTATIVE`/`DADFAILED` plus default-route detection), with automatic `getifaddrs()` + `/proc/net/if_inet6` fallback.
+- **Strict Anti-Leak Binding & Global Best-Address Selection**:
+  - Full IANA IPv4/IPv6 reserved CIDR classification (including `0.0.0.0/8`, CGNAT, NAT64, 6to4, ULA, Site-Local, `3fff::/20`).
+  - Cross-interface global address scoring (stable public > temporary public > stable private > loopback > link-local; default-route > physical > virtual).
+  - Applies `SO_BINDTODEVICE` + `bind(local_ip)` to both TCP probes and UDP DNS queries; never leaks to the default route when an explicit interface lacks `CAP_NET_RAW` and has no routable local IP.
+- **Redesigned `/api/v1/*` API + Legacy `/ip` Compatibility**:
+  - Multi-channel constant-time multi-token auth (`Authorization: Bearer`, `X-API-Key`, optional `?token=`).
+  - Stealth 444 zero-byte drop mode (default) or standard RESTful error responses (`stealth_mode = false`).
+  - Trusted-proxy CIDR whitelist, dual-layer connection limits, per-IP QPS token bucket, and `refresh=1` cooldown protection.
+- **Active Reporter (`server` / `agent` / `hybrid` Modes)**:
+  - Pure `agent` mode opens zero listening sockets (zero inbound attack surface).
+  - Real-time Linux Netlink change watcher with sliding debounce + periodic checks + heartbeats.
+  - Multi-target HTTP/HTTPS JSON webhooks with Bearer tokens, custom headers, **HMAC-SHA256 anti-replay signing**, per-target `egress_iface`, exponential backoff with jitter, **Latest-Wins** coalescing, TOML config, and `SIGHUP` zero-downtime hot reload.
 
-All editions are built from the single `master` branch via Go build tags:
-
-| Variant | Build Command | Description | Size (`linux/amd64`) |
-| :--- | :--- | :--- | :---: |
-| **`std`** (Standard) | `go build .` | Go standard library `net/http`; supports both `http://` and `https://` probes | ~5.6 MB |
-| **`tiny`** (Minimal) | `go build -tags tiny .` | Drops `net/http` and `reflect`; raw `net` HTTP/1.1 & JSON (`http://` probes only) | ~1.9 MB |
-| **`tiny-upx`** (Compressed) | `go build -tags tiny .` + UPX | `tiny` build packed with UPX (`--best --lzma`), ideal for routers/embedded devices | **~658 KB** |
-
-## Usage
-
-### 1. One-Click systemd Deployment / Update / Check / Uninstall (Linux)
+## Build & Test
 
 ```bash
-# One-click install (defaults to tiny-upx; auto-generates a random token if --token is omitted)
-curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/master/install.sh | \
-  sudo bash -s -- install --token YOUR_SECRET --listen :8080
-
-# Install with multi-token rotation, quiet 444 drop logs, or std variant
-sudo bash install.sh install --variant std --token "NEW_SECRET,OLD_SECRET" --quiet-drops
-
-# One-click update (preserves /etc/ippeek/ippeek.env)
-sudo bash install.sh update
-
-# One-click health check (binary -version, service status, 444/200 loopback self-test via curl -K -, logs)
-sudo bash install.sh check
-
-# One-click uninstall (add --keep-config to preserve config files)
-sudo bash install.sh uninstall
+make test         # Release + OpenSSL TLS + all 6 CTest suites
+make test-notls   # MinSizeRel zero-external-dep build (~447 KB) + tests
+make test-asan    # Debug + AddressSanitizer + UndefinedBehaviorSanitizer + tests
+make test-all     # Run all 3 matrices
 ```
 
-### 2. Direct Execution / Environment Variables
-
-CLI flags take precedence over environment variables (`-token` / `IPPEEK_TOKEN` is required unless `-version` is passed):
-
-```bash
-IPPEEK_TOKEN="NEW_SECRET,OLD_SECRET" ./ippeek -listen :8080 -quiet-drops
-./ippeek -version
-```
-
-| Flag | Environment Variable | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `-listen` | `IPPEEK_LISTEN` | `:8080` | Listen address |
-| `-token` | `IPPEEK_TOKEN` | **Required** | Authentication token(s), comma-separated for zero-downtime rotation |
-| `-cache-ttl` | `IPPEEK_CACHE_TTL` | `60s` | External probe cache TTL (`0` disables caching) |
-| `-probe-timeout` | `IPPEEK_PROBE_TIMEOUT` | `3s` | Timeout per external probe |
-| `-v4-probes` | `IPPEEK_V4_PROBES` | `4.ipw.cn,ip.3322.net,api4.ipify.org,ipv4.icanhazip.com` | IPv4 probe endpoints |
-| `-v6-probes` | `IPPEEK_V6_PROBES` | `6.ipw.cn,api6.ipify.org,ipv6.icanhazip.com` | IPv6 probe endpoints |
-| `-trust-proxy` | `IPPEEK_TRUST_PROXY` | `false` | Trust reverse-proxy headers for `client_ip` |
-| `-quiet-drops` | `IPPEEK_QUIET_DROPS` | `false` | Suppress 444 connection-drop log lines |
-| `-version` | — | `false` | Print version and exit |
-
-### 3. API Endpoint (Single Entry: `GET /ip`)
-
-Query parameter allowlist: `token` (required), `v` (`4` / `6` / `all`), `format` (`text` / `json`), `iface` (network interface name), `source` (`auto` / `local` / `external`), `refresh` (`1` / `true`). Any non-conforming request triggers an immediate 444 connection drop.
-
-```bash
-# Plain-text public IPv4 / IPv6 (v=4/6 defaults to text with no trailing newline)
-curl "http://127.0.0.1:8080/ip?token=YOUR_SECRET&v=4"
-curl "http://127.0.0.1:8080/ip?token=YOUR_SECRET&v=6"
-
-# Specific network interface (strict outbound binding / local-only IP)
-curl "http://127.0.0.1:8080/ip?token=YOUR_SECRET&v=4&iface=eth0"
-curl "http://127.0.0.1:8080/ip?token=YOUR_SECRET&v=4&iface=eth0&source=local"
-
-# Full JSON summary (v=all defaults to json)
-curl "http://127.0.0.1:8080/ip?token=YOUR_SECRET"
-
-# Force refresh probe cache
-curl "http://127.0.0.1:8080/ip?token=YOUR_SECRET&v=4&refresh=1"
-```
-
-### 4. Building & Testing with Docker
-
-```bash
-make test                         # Run unit and 444 tests for both std and -tags tiny
-make build                        # Build std, tiny, and tiny-upx linux/amd64 binaries into dist/
-make build-all                    # Cross-compile all 3 editions + checksums.txt into dist/
-make docker-image                 # Build FROM scratch image (BUILD_TAGS=tiny; use BUILD_TAGS="" for std)
-```
+See [config.example.toml](config.example.toml) and [README.zh-CN.md](README.zh-CN.md) for complete API, webhook signature, and deployment reference.
