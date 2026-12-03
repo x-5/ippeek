@@ -213,3 +213,90 @@ jobs:
           python3 scripts/e2e_smoke.py ./static-out/ippeek-cpp-tls-linux-amd64
           python3 scripts/e2e_smoke.py ./static-out/ippeek-cpp-notls-linux-amd64
           python3 scripts/e2e_smoke.py ./static-out/ippeek-cpp-notls-upx-linux-amd64
+
+  mips-softfloat-check:
+    name: MIPS32 Soft-Float / MT7620 (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: mipsle-softfloat
+            triple: mipsel-linux-muslsf
+            qemu: qemu-mipsel-static
+            with_tls: "true"
+          - arch: mips-softfloat
+            triple: mips-linux-muslsf
+            qemu: qemu-mips-static
+            with_tls: "false"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install cross-build & QEMU dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build curl unzip file perl make qemu-user-static
+
+      - name: Download musl soft-float toolchain (${{ matrix.triple }})
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/mips-tc
+          URL="https://github.com/holepunchto/musl-toolchains/releases/download/v1.2.5/${{ matrix.triple }}-cross-x86_64-linux.zip"
+          curl -fsSL "${URL}" -o /tmp/mips-tc.zip
+          unzip -q /tmp/mips-tc.zip -d /tmp/mips-tc
+          TC_ROOT="$(dirname "$(dirname "$(find /tmp/mips-tc -name "${{ matrix.triple }}-g++" | head -n 1)")")"
+          echo "TC_ROOT=${TC_ROOT}" >> "${GITHUB_ENV}"
+          "${TC_ROOT}/bin/${{ matrix.triple }}-g++" --version | head -n 2
+
+      - name: Download OpenSSL 3.5.10 source (for MT7620 TLS verification)
+        if: ${{ matrix.with_tls == 'true' }}
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz" -o /tmp/openssl.tar.gz
+          tar -xzf /tmp/openssl.tar.gz -C /tmp
+          echo "OPENSSL_SRC=/tmp/openssl-3.5.10" >> "${GITHUB_ENV}"
+
+      - name: Cross-compile static MIPS32r2 soft-float binaries & unit tests
+        run: |
+          set -euo pipefail
+          VER="ci-${GITHUB_SHA::7}-cpp"
+          EXTRA_ARGS=()
+          if [ "${{ matrix.with_tls }}" = "true" ]; then
+            EXTRA_ARGS+=(--with-tls --openssl-src "${OPENSSL_SRC}")
+          fi
+          bash scripts/build-mips-static.sh \
+            --arch "${{ matrix.arch }}" \
+            --toolchain-root "${TC_ROOT}" \
+            --out-dir ./mips-out \
+            --version "${VER}" \
+            --build-tests \
+            "${EXTRA_ARGS[@]}"
+
+          # Compress no-TLS static binary with UPX 5.0.2
+          UPX_VERSION="5.0.2"
+          curl -fsSL "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-amd64_linux.tar.xz" -o /tmp/upx.tar.xz
+          tar -xJf /tmp/upx.tar.xz -C /tmp
+          sudo install -m 0755 "/tmp/upx-${UPX_VERSION}-amd64_linux/upx" /usr/local/bin/upx
+          cp -f "./mips-out/ippeek-cpp-notls-linux-${{ matrix.arch }}" \
+                "./mips-out/ippeek-cpp-notls-upx-linux-${{ matrix.arch }}"
+          upx --best --lzma -q "./mips-out/ippeek-cpp-notls-upx-linux-${{ matrix.arch }}"
+          ls -lh ./mips-out/
+
+      - name: Emulate on QEMU 24Kc (no FPU) & run unit tests
+        run: |
+          set -euo pipefail
+          "${{ matrix.qemu }}" -cpu 24Kc "./mips-out/ippeek-cpp-notls-linux-${{ matrix.arch }}" -version
+          "${{ matrix.qemu }}" -cpu 24Kc "./mips-out/ippeek-cpp-notls-upx-linux-${{ matrix.arch }}" -version
+          if [ "${{ matrix.with_tls }}" = "true" ]; then
+            "${{ matrix.qemu }}" -cpu 24Kc "./mips-out/ippeek-cpp-tls-linux-${{ matrix.arch }}" -version
+          fi
+          for t in test_core test_ip_and_resolver test_http_parser_and_limiter; do
+            echo "=== QEMU 24Kc (${{ matrix.arch }}): ${t} ==="
+            "${{ matrix.qemu }}" -cpu 24Kc "./mips-out/tests-${{ matrix.arch }}/${t}"
+          done
+          sh -n deploy/openwrt/ippeek.init
+

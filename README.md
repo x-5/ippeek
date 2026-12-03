@@ -36,4 +36,12 @@ make test-asan    # Debug + AddressSanitizer + UndefinedBehaviorSanitizer + test
 make test-all     # Run all 3 matrices
 ```
 
+## Embedded / Router Targets (MT7620 & OpenWrt)
+
+Pre-built fully static soft-float binaries are produced for:
+- `linux-mipsle-softfloat` (`-march=mips32r2 -mtune=24kc -msoft-float`, `tls` / `notls` / `notls-upx`) — MediaTek MT7620 / MT7628 / MT7688 / MT7621 routers
+- `linux-mips-softfloat` (`tls` / `notls` / `notls-upx`) — Big-endian Qualcomm Atheros AR9331 / QCA9531 routers
+- OpenWrt `procd` init script with `SIGHUP` hot reload: `deploy/openwrt/ippeek.init`
+
 See [config.example.toml](config.example.toml) and [README.zh-CN.md](README.zh-CN.md) for complete API, webhook signature, and deployment reference.
+

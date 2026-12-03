@@ -1,0 +1,38 @@
+#!/bin/sh /etc/rc.common
+# OpenWrt procd init script for ippeek v2 (C++20)
+# Compatible with MT7620 / MT7628 / MT7688 / MT7621 / ath79 / ARM / x86 OpenWrt routers
+#
+# Install:
+#   chmod +x /usr/bin/ippeek
+#   install -m 0755 deploy/openwrt/ippeek.init /etc/init.d/ippeek
+#   mkdir -p /etc/ippeek && cp config.example.toml /etc/ippeek/config.toml
+#   /etc/init.d/ippeek enable && /etc/init.d/ippeek start
+#   /etc/init.d/ippeek reload   # Sends SIGHUP for zero-downtime config/token reload
+
+START=95
+STOP=10
+USE_PROCD=1
+
+PROG="/usr/bin/ippeek"
+CONF="/etc/ippeek/config.toml"
+
+start_service() {
+	[ -x "$PROG" ] || return 1
+	[ -f "$CONF" ] || return 1
+
+	procd_open_instance "ippeek"
+	procd_set_param command "$PROG" -config "$CONF"
+	procd_set_param file "$CONF"
+	procd_set_param respawn "${respawn_threshold:-3600}" "${respawn_timeout:-5}" "${respawn_retry:-0}"
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+reload_service() {
+	procd_send_signal "ippeek" "ippeek" HUP
+}
+
+service_triggers() {
+	procd_add_reload_trigger "ippeek"
+}

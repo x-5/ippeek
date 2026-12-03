@@ -169,6 +169,22 @@ sudo bash deploy/install-cpp.sh reload   # 发送 SIGHUP 热重载
 sudo bash deploy/install-cpp.sh check    # 查看版本与服务状态
 ```
 
+### OpenWrt / MT7620 路由器部署（`procd`）
+
+MT7620 / MT7628 / MT7688 / MT7621（MIPS32r2 小端无 FPU）请使用 `linux-mipsle-softfloat` 全静态产物（8/16 MB 闪存设备推荐使用 UPX 版 `ippeek-cpp-notls-upx-linux-mipsle-softfloat`；需要 HTTPS 探测或 HTTPS 上报则选用 `ippeek-cpp-tls-linux-mipsle-softfloat`）；AR9331 / QCA9531 等大端路由器请使用 `linux-mips-softfloat`：
+
+```sh
+# 在路由器上安装全静态二进制与 OpenWrt procd 启动脚本
+chmod +x ippeek-cpp-notls-upx-linux-mipsle-softfloat
+mv ippeek-cpp-notls-upx-linux-mipsle-softfloat /usr/bin/ippeek
+install -m 0755 deploy/openwrt/ippeek.init /etc/init.d/ippeek
+mkdir -p /etc/ippeek && cp config.example.toml /etc/ippeek/config.toml
+
+/etc/init.d/ippeek enable
+/etc/init.d/ippeek start
+/etc/init.d/ippeek reload   # 发送 SIGHUP 热重载配置与 Token
+```
+
 ### Docker
 
 ```bash
@@ -181,9 +197,10 @@ docker run --rm --net=host -v "$PWD/config.example.toml:/etc/ippeek/config.toml:
 
 ## CI 与自动发布（GitHub Actions）
 
-- **CI 工作流（`.github/workflows/ci-cpp.yml`）**：覆盖 GCC/Clang、TLS/无 TLS（含零外部库与 `< 1 MB` 体积门禁）、ASan+UBSan、TSan、Docker 双变体及 Alpine 3.20 全静态 + UPX 活体端到端冒烟验证。
-- **自动发布工作流（`.github/workflows/release-cpp.yml`）**：与原 Go 版 `v*` 发布完全隔离，推送 `cpp-v*` 标签（例如 `git tag cpp-v2.0.0 && git push origin cpp-v2.0.0`）或在 Actions 页面手动 `workflow_dispatch`（支持 `dry_run` 演练与 `prerelease` 预发布标记）后自动：
+- **CI 工作流（`.github/workflows/ci-cpp.yml`）**：覆盖 GCC/Clang、TLS/无 TLS（含零外部库与 `< 1 MB` 体积门禁）、ASan+UBSan、TSan、Docker 双变体、Alpine 3.20 全静态 + UPX 冒烟，以及 **MIPS32r2 软浮点（MT7620 `mipsle-softfloat` 与大端 `mips-softfloat`）交叉编译 + `readelf` 软浮点 ABI 门禁 + QEMU 24Kc 无 FPU 仿真单元测试**。
+- **自动发布工作流（`.github/workflows/release-cpp.yml`）**：与原 Go 版 `v*` 发布完全隔离，推送 `cpp-v*` 标签（例如 `git tag cpp-v2.1.0 && git push origin cpp-v2.1.0`）或在 Actions 页面手动 `workflow_dispatch`（支持 `dry_run` 演练与 `prerelease` 预发布标记）后自动：
   1. 执行 Release/ASan 全套单元测试与活体端到端门禁；
-  2. 在 Alpine 3.20 中交叉编译 **`linux-amd64` / `linux-arm64` / `linux-armv7` / `linux-riscv64`** 的 100% 全静态 `tls` 与 `notls` 二进制；
-  3. 生成 `amd64`/`arm64`/`armv7` 的 `notls-upx` 压缩版、部署配置包 `ippeek-cpp-deploy-<tag>.tar.gz` 与 `checksums.txt` 并发布至 GitHub Release。
+  2. 编译 **`linux-amd64` / `linux-arm64` / `linux-armv7` / `linux-riscv64` / `linux-mipsle-softfloat`（MT7620/7621/7628/7688）/ `linux-mips-softfloat`（AR9331/QCA9531）** 共 6 个架构的 100% 全静态 `tls` 与 `notls` 二进制；
+  3. 生成 5 个架构的 `notls-upx` 压缩版、部署配置包 `ippeek-cpp-deploy-<tag>.tar.gz`（含 systemd 与 OpenWrt `procd` 脚本）与 `checksums.txt` 并发布至 GitHub Release。
+
 

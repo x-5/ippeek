@@ -95,6 +95,28 @@ if(IPPEEK_USE_OPENSSL)
     target_link_libraries(ippeek_core PUBLIC OpenSSL::SSL OpenSSL::Crypto)
 endif()
 
+# Auto-detect whether 64-bit atomics require linking libatomic (needed on 32-bit MIPS/ARM, e.g. MT7620)
+include(CheckCXXSourceCompiles)
+set(IPPEEK_ATOMIC_TEST_CODE "
+#include <atomic>
+#include <cstdint>
+int main() {
+    std::atomic<std::uint64_t> x{0};
+    x.fetch_add(1, std::memory_order_relaxed);
+    return static_cast<int>(x.load());
+}
+")
+check_cxx_source_compiles("${IPPEEK_ATOMIC_TEST_CODE}" IPPEEK_HAS_BUILTIN_ATOMIC64)
+if(NOT IPPEEK_HAS_BUILTIN_ATOMIC64)
+    set(CMAKE_REQUIRED_LIBRARIES atomic)
+    check_cxx_source_compiles("${IPPEEK_ATOMIC_TEST_CODE}" IPPEEK_HAS_LIBATOMIC)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    if(IPPEEK_HAS_LIBATOMIC)
+        target_link_libraries(ippeek_core PUBLIC atomic)
+        message(STATUS "ippeek linking libatomic: ON")
+    endif()
+endif()
+
 if(IPPEEK_ENABLE_ASAN AND IPPEEK_ENABLE_TSAN)
     message(FATAL_ERROR "IPPEEK_ENABLE_ASAN and IPPEEK_ENABLE_TSAN cannot both be enabled")
 endif()
@@ -141,6 +163,9 @@ if(IPPEEK_BUILD_TESTS)
         add_executable(${test_name} ${test_src})
         target_link_libraries(${test_name} PRIVATE ippeek_core)
         target_include_directories(${test_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+        if(IPPEEK_STATIC_LINK)
+            target_link_options(${test_name} PRIVATE -static)
+        endif()
         add_test(NAME ${test_name} COMMAND ${test_name})
     endfunction()
 

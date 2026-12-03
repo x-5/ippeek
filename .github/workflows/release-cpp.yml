@@ -162,9 +162,75 @@ jobs:
           path: release-staging/ippeek-cpp-*
           if-no-files-found: error
 
+  build-mips-static:
+    name: Static Build (linux-${{ matrix.arch }})
+    needs: verify
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: mipsle-softfloat
+            triple: mipsel-linux-muslsf
+            qemu: qemu-mipsel-static
+          - arch: mips-softfloat
+            triple: mips-linux-muslsf
+            qemu: qemu-mips-static
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || inputs.tag || github.ref }}
+
+      - name: Install cross-build & QEMU dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build curl unzip file perl make qemu-user-static
+
+      - name: Download musl soft-float toolchain & OpenSSL 3.5.10 source
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/mips-tc
+          curl -fsSL "https://github.com/holepunchto/musl-toolchains/releases/download/v1.2.5/${{ matrix.triple }}-cross-x86_64-linux.zip" -o /tmp/mips-tc.zip
+          unzip -q /tmp/mips-tc.zip -d /tmp/mips-tc
+          TC_ROOT="$(dirname "$(dirname "$(find /tmp/mips-tc -name "${{ matrix.triple }}-g++" | head -n 1)")")"
+          echo "TC_ROOT=${TC_ROOT}" >> "${GITHUB_ENV}"
+
+          curl -fsSL "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz" -o /tmp/openssl.tar.gz
+          tar -xzf /tmp/openssl.tar.gz -C /tmp
+          echo "OPENSSL_SRC=/tmp/openssl-3.5.10" >> "${GITHUB_ENV}"
+
+      - name: Cross-compile static TLS & no-TLS binaries for ${{ matrix.arch }}
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          bash scripts/build-mips-static.sh \
+            --arch "${{ matrix.arch }}" \
+            --toolchain-root "${TC_ROOT}" \
+            --out-dir ./release-staging \
+            --version "${TAG}" \
+            --with-tls \
+            --openssl-src "${OPENSSL_SRC}"
+
+          "${{ matrix.qemu }}" -cpu 24Kc "./release-staging/ippeek-cpp-notls-linux-${{ matrix.arch }}" -version
+          "${{ matrix.qemu }}" -cpu 24Kc "./release-staging/ippeek-cpp-tls-linux-${{ matrix.arch }}" -version
+
+      - name: Upload static binaries for linux-${{ matrix.arch }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: static-linux-${{ matrix.arch }}
+          path: release-staging/ippeek-cpp-*
+          if-no-files-found: error
+
   publish-release:
     name: Package & Publish Release
-    needs: build-static
+    needs:
+      - build-static
+      - build-mips-static
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -179,9 +245,11 @@ jobs:
           merge-multiple: true
           path: release-assets
 
-      - name: Install UPX 5.0.2
+      - name: Install UPX 5.0.2 & QEMU user-static
         run: |
           set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static
           UPX_VERSION="5.0.2"
           curl -fsSL "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-amd64_linux.tar.xz" -o /tmp/upx.tar.xz
           tar -xJf /tmp/upx.tar.xz -C /tmp
@@ -195,22 +263,25 @@ jobs:
           set -euo pipefail
           chmod 0755 release-assets/ippeek-cpp-*
 
-          for arch in linux-amd64 linux-arm64 linux-armv7; do
+          for arch in linux-amd64 linux-arm64 linux-armv7 linux-mipsle-softfloat linux-mips-softfloat; do
             src="release-assets/ippeek-cpp-notls-${arch}"
             dst="release-assets/ippeek-cpp-notls-upx-${arch}"
             cp -f "${src}" "${dst}"
             upx --best --lzma -q "${dst}"
           done
 
-          # Smoke-check compressed amd64 binary
+          # Smoke-check compressed binaries (native amd64 + QEMU 24Kc MIPS)
           ./release-assets/ippeek-cpp-notls-upx-linux-amd64 -version
           python3 scripts/e2e_smoke.py ./release-assets/ippeek-cpp-notls-upx-linux-amd64
+          qemu-mipsel-static -cpu 24Kc ./release-assets/ippeek-cpp-notls-upx-linux-mipsle-softfloat -version
+          qemu-mips-static -cpu 24Kc ./release-assets/ippeek-cpp-notls-upx-linux-mips-softfloat -version
 
-          # Bundle example TOML config and systemd deployment files
+          # Bundle example TOML config, systemd, and OpenWrt procd deployment files
           tar -czf "release-assets/ippeek-cpp-deploy-${TAG}.tar.gz" \
             config.example.toml \
             deploy/ippeek-cpp.service \
             deploy/install-cpp.sh \
+            deploy/openwrt/ippeek.init \
             README.md \
             README.zh-CN.md
 
