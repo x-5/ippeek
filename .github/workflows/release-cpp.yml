@@ -25,6 +25,37 @@ on:
         required: false
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. latest or cpp-v2.2.0)"
+        required: true
+        type: string
+      ref:
+        description: "Git ref/commit to build (defaults to tag or current branch)"
+        required: false
+        type: string
+        default: ""
+      prerelease:
+        description: "Mark GitHub Release as pre-release"
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: "Build, verify, and upload artifacts without publishing a GitHub Release"
+        required: false
+        type: boolean
+        default: false
+      skip_verify:
+        description: "Skip Pre-Release Verification job (when caller already ran CI)"
+        required: false
+        type: boolean
+        default: false
+      rolling_tag:
+        description: "Move/update tag to built commit before publishing (for rolling CI releases)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -36,6 +67,7 @@ concurrency:
 jobs:
   verify:
     name: Pre-Release Verification
+    if: ${{ !inputs.skip_verify }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -75,11 +107,14 @@ jobs:
           python3 scripts/e2e_smoke.py ./build-asan/ippeek
 
       - name: Validate deploy script syntax
-        run: bash -n deploy/install-cpp.sh
+        run: |
+          bash -n install.sh
+          bash -n deploy/install-cpp.sh
 
   build-static:
     name: Static Build (${{ matrix.arch }})
     needs: verify
+    if: ${{ !cancelled() && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -112,12 +147,16 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-staging
+          VERSION_STR="${TAG}"
+          if [ "${TAG}" = "latest" ]; then
+            VERSION_STR="ci-$(git rev-parse --short=7 HEAD)-cpp"
+          fi
 
           docker run --rm \
             --platform "${PLATFORM}" \
             -v "${PWD}:/src:ro" \
             -v "${PWD}/release-staging:/out" \
-            -e TAG="${TAG}" \
+            -e TAG="${VERSION_STR}" \
             -e ARCH="${ARCH}" \
             alpine:3.20 sh -c '
               set -euo pipefail
@@ -165,6 +204,7 @@ jobs:
   build-mips-static:
     name: Static Build (linux-${{ matrix.arch }})
     needs: verify
+    if: ${{ !cancelled() && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -208,11 +248,15 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
+          VERSION_STR="${TAG}"
+          if [ "${TAG}" = "latest" ]; then
+            VERSION_STR="ci-$(git rev-parse --short=7 HEAD)-cpp"
+          fi
           bash scripts/build-mips-static.sh \
             --arch "${{ matrix.arch }}" \
             --toolchain-root "${TC_ROOT}" \
             --out-dir ./release-staging \
-            --version "${TAG}" \
+            --version "${VERSION_STR}" \
             --with-tls \
             --openssl-src "${OPENSSL_SRC}"
 
@@ -276,8 +320,10 @@ jobs:
           qemu-mipsel-static -cpu 24Kc ./release-assets/ippeek-cpp-notls-upx-linux-mipsle-softfloat -version
           qemu-mips-static -cpu 24Kc ./release-assets/ippeek-cpp-notls-upx-linux-mips-softfloat -version
 
-          # Bundle example TOML config, systemd, and OpenWrt procd deployment files
+          # Bundle install.sh, example TOML config, systemd, and OpenWrt procd deployment files
+          install -m 0755 install.sh release-assets/install.sh
           tar -czf "release-assets/ippeek-cpp-deploy-${TAG}.tar.gz" \
+            install.sh \
             config.example.toml \
             deploy/ippeek-cpp.service \
             deploy/install-cpp.sh \
@@ -285,7 +331,7 @@ jobs:
             README.md \
             README.zh-CN.md
 
-          (cd release-assets && sha256sum ippeek-cpp-* > checksums.txt)
+          (cd release-assets && sha256sum ippeek-cpp-* install.sh > checksums.txt)
           ls -lh release-assets/
           cat release-assets/checksums.txt
 
@@ -302,18 +348,56 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
           PRERELEASE: ${{ inputs.prerelease || false }}
+          ROLLING_TAG: ${{ inputs.rolling_tag || false }}
         run: |
           set -euo pipefail
           PRERELEASE_FLAG=""
+          LATEST_FLAG="--latest"
           if [ "${PRERELEASE}" = "true" ]; then
             PRERELEASE_FLAG="--prerelease"
+            LATEST_FLAG="--latest=false"
           fi
 
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" release-assets/* --clobber
+          if [ "${ROLLING_TAG}" = "true" ]; then
+            COMMIT_SHA="$(git rev-parse HEAD)"
+            SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+            COMMIT_SUBJECT="$(git log -1 --pretty=%s)"
+            BUILD_TIME="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+            RELEASE_TITLE="ippeek C++20 (${TAG} / ${SHORT_SHA})"
+            RELEASE_NOTES="$(printf '%s\n' \
+              "Automated CI release from \`main\` commit \`${SHORT_SHA}\` (\`${COMMIT_SHA}\`)." \
+              "" \
+              "- **Commit**: ${COMMIT_SUBJECT}" \
+              "- **Built at**: ${BUILD_TIME}" \
+              "" \
+              "### Debian / Ubuntu Quick Install & Update" \
+              "\`\`\`bash" \
+              "curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/install.sh | sudo bash -s -- install" \
+              "curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/install.sh | sudo bash -s -- update" \
+              "\`\`\`")"
+            git tag -f "${TAG}" "${COMMIT_SHA}"
+            git push -f origin "refs/tags/${TAG}"
+
+            if gh release view "${TAG}" >/dev/null 2>&1; then
+              gh release edit "${TAG}" \
+                --title "${RELEASE_TITLE}" \
+                --notes "${RELEASE_NOTES}" \
+                ${LATEST_FLAG}
+              gh release upload "${TAG}" release-assets/* --clobber
+            else
+              gh release create "${TAG}" release-assets/* \
+                --title "${RELEASE_TITLE}" \
+                --notes "${RELEASE_NOTES}" \
+                ${PRERELEASE_FLAG} \
+                ${LATEST_FLAG}
+            fi
           else
-            gh release create "${TAG}" release-assets/* \
-              --title "ippeek C++20 ${TAG}" \
-              --generate-notes \
-              ${PRERELEASE_FLAG}
+            if gh release view "${TAG}" >/dev/null 2>&1; then
+              gh release upload "${TAG}" release-assets/* --clobber
+            else
+              gh release create "${TAG}" release-assets/* \
+                --title "ippeek C++20 ${TAG}" \
+                --generate-notes \
+                ${PRERELEASE_FLAG}
+            fi
           fi

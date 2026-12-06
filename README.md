@@ -36,6 +36,26 @@ make test-asan    # Debug + AddressSanitizer + UndefinedBehaviorSanitizer + test
 make test-all     # Run all 3 matrices
 ```
 
+## Debian / Ubuntu One-Click Install, Update & Uninstall
+
+Supports Debian, Ubuntu, Armbian, Raspberry Pi OS, and unprivileged Proxmox LXC containers (auto-detects architecture, verifies SHA256, installs systemd unit, and runs post-install self-check):
+
+```bash
+# Install (auto-generates random token if --token is omitted; defaults to static TLS binary)
+curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- install
+
+# Update (keeps /etc/ippeek/config.toml untouched; checks SHA256 before downloading)
+curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- update
+
+# Reload config (SIGHUP) / Check status
+curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- check
+
+# Uninstall (append --keep-config to preserve /etc/ippeek)
+curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- uninstall
+```
+
+Every passing CI run on `main` automatically builds all 6 static architectures and publishes them to the rolling `latest` GitHub Release.
+
 ## Embedded / Router Targets (MT7620 & OpenWrt)
 
 Pre-built fully static soft-float binaries are produced for:

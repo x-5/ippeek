@@ -158,16 +158,30 @@ assert hmac.compare_digest(headers["X-IPPeek-Signature"], expected)
 
 ## 部署
 
-### systemd（兼容非特权 Proxmox LXC）
+### Debian / Ubuntu 一键安装、更新与卸载（推荐，兼容非特权 Proxmox LXC）
+
+自动识别架构（`amd64`/`arm64`/`armv7`/`riscv64`）、补齐 `curl`/`ca-certificates` 依赖、从 GitHub Releases 下载全静态二进制并校验 SHA256、配置 systemd 服务及安装后回环自检：
 
 ```bash
-sudo bash deploy/install-cpp.sh install \
-  --bin ./build-release/ippeek \
-  --config ./config.example.toml
+# 一键安装（默认安装 tls 全静态版；未指定 --token 时自动生成随机密钥）
+curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- install
 
-sudo bash deploy/install-cpp.sh reload   # 发送 SIGHUP 热重载
-sudo bash deploy/install-cpp.sh check    # 查看版本与服务状态
+# 自定义端口、多 Token 轮换或指定极简 UPX 变体
+curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | \
+  sudo bash -s -- install --listen :8080 --token "NEW_SECRET,OLD_SECRET" --variant tls
+
+# 一键更新（自动比对远程 checksums.txt SHA256，保留 /etc/ippeek/config.toml 配置）
+curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- update
+
+# 无停机热重载 / 状态与回环自检
+curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- reload
+curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- check
+
+# 一键彻底卸载（追加 --keep-config 可保留 /etc/ippeek 配置与系统用户）
+curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- uninstall
 ```
+
+> 如使用本地自编译二进制离线部署，可追加 `--local-bin ./build-release/ippeek` 或使用 `deploy/install-cpp.sh`；国内环境可追加 `--mirror https://ghfast.top/`。
 
 ### OpenWrt / MT7620 路由器部署（`procd`）
 
@@ -198,9 +212,7 @@ docker run --rm --net=host -v "$PWD/config.example.toml:/etc/ippeek/config.toml:
 ## CI 与自动发布（GitHub Actions）
 
 - **CI 工作流（`.github/workflows/ci-cpp.yml`）**：覆盖 GCC/Clang、TLS/无 TLS（含零外部库与 `< 1 MB` 体积门禁）、ASan+UBSan、TSan、Docker 双变体、Alpine 3.20 全静态 + UPX 冒烟，以及 **MIPS32r2 软浮点（MT7620 `mipsle-softfloat` 与大端 `mips-softfloat`）交叉编译 + `readelf` 软浮点 ABI 门禁 + QEMU 24Kc 无 FPU 仿真单元测试**。
-- **自动发布工作流（`.github/workflows/release-cpp.yml`）**：与原 Go 版 `v*` 发布完全隔离，推送 `cpp-v*` 标签（例如 `git tag cpp-v2.1.0 && git push origin cpp-v2.1.0`）或在 Actions 页面手动 `workflow_dispatch`（支持 `dry_run` 演练与 `prerelease` 预发布标记）后自动：
-  1. 执行 Release/ASan 全套单元测试与活体端到端门禁；
-  2. 编译 **`linux-amd64` / `linux-arm64` / `linux-armv7` / `linux-riscv64` / `linux-mipsle-softfloat`（MT7620/7621/7628/7688）/ `linux-mips-softfloat`（AR9331/QCA9531）** 共 6 个架构的 100% 全静态 `tls` 与 `notls` 二进制；
-  3. 生成 5 个架构的 `notls-upx` 压缩版、部署配置包 `ippeek-cpp-deploy-<tag>.tar.gz`（含 systemd 与 OpenWrt `procd` 脚本）与 `checksums.txt` 并发布至 GitHub Release。
+- **CI 通过后自动推送 Releases**：`main` 分支上的所有 CI 门禁通过后，自动调用 `.github/workflows/release-cpp.yml` 编译全部 6 个架构的全静态二进制（`tls`、`notls`、`notls-upx`）、`install.sh`、部署包与 `checksums.txt`，并滚动更新发布至 `latest` GitHub Release。
+- **版本化正式发布（`.github/workflows/release-cpp.yml`）**：推送 `cpp-v*` 标签（例如 `git tag cpp-v2.2.0 && git push origin cpp-v2.2.0`）或在 Actions 页面手动 `workflow_dispatch`（支持 `dry_run` 演练与 `prerelease` 预发布标记）即可发布对应版本的永久 GitHub Release。
 
 
