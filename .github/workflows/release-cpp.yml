@@ -152,14 +152,13 @@ jobs:
             VERSION_STR="ci-$(git rev-parse --short=7 HEAD)-cpp"
           fi
 
-          docker run --rm \
+          CID="$(docker create \
             --platform "${PLATFORM}" \
-            -v "${PWD}:/src:ro" \
-            -v "${PWD}/release-staging:/out" \
             -e TAG="${VERSION_STR}" \
             -e ARCH="${ARCH}" \
             alpine:3.20 sh -c '
               set -euo pipefail
+              mkdir -p /out
               apk add --no-cache \
                 g++ cmake ninja linux-headers file \
                 openssl-dev openssl-libs-static
@@ -185,7 +184,13 @@ jobs:
               build_variant "tls" "ON"
               build_variant "notls" "OFF"
               ls -lh /out/
-            '
+            ')"
+          trap 'docker rm -f "${CID}" >/dev/null 2>&1 || true' EXIT
+          docker cp "${PWD}" "${CID}:/src"
+          docker start -a "${CID}"
+          docker cp "${CID}:/out/." ./release-staging/
+          docker rm -f "${CID}" >/dev/null 2>&1 || true
+          trap - EXIT
 
       - name: Run live E2E smoke test on static amd64 binaries
         if: ${{ matrix.arch == 'linux-amd64' }}
@@ -342,7 +347,7 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
-      - name: Publish GitHub Release
+      - name: Publish Release (GitHub / Gitea)
         if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -351,18 +356,12 @@ jobs:
           ROLLING_TAG: ${{ inputs.rolling_tag || false }}
         run: |
           set -euo pipefail
-          PRERELEASE_FLAG=""
-          LATEST_FLAG="--latest"
-          if [ "${PRERELEASE}" = "true" ]; then
-            PRERELEASE_FLAG="--prerelease"
-            LATEST_FLAG="--latest=false"
-          fi
+          COMMIT_SHA="$(git rev-parse HEAD)"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          COMMIT_SUBJECT="$(git log -1 --pretty=%s)"
+          BUILD_TIME="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 
           if [ "${ROLLING_TAG}" = "true" ]; then
-            COMMIT_SHA="$(git rev-parse HEAD)"
-            SHORT_SHA="$(git rev-parse --short=7 HEAD)"
-            COMMIT_SUBJECT="$(git log -1 --pretty=%s)"
-            BUILD_TIME="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
             RELEASE_TITLE="ippeek C++20 (${TAG} / ${SHORT_SHA})"
             RELEASE_NOTES="$(printf '%s\n' \
               "Automated CI release from \`main\` commit \`${SHORT_SHA}\` (\`${COMMIT_SHA}\`)." \
@@ -377,27 +376,86 @@ jobs:
               "\`\`\`")"
             git tag -f "${TAG}" "${COMMIT_SHA}"
             git push -f origin "refs/tags/${TAG}"
+          else
+            RELEASE_TITLE="ippeek C++20 ${TAG}"
+            RELEASE_NOTES="Release ${TAG} (${SHORT_SHA}) — ${COMMIT_SUBJECT}"
+          fi
 
-            if gh release view "${TAG}" >/dev/null 2>&1; then
-              gh release edit "${TAG}" \
-                --title "${RELEASE_TITLE}" \
-                --notes "${RELEASE_NOTES}" \
-                ${LATEST_FLAG}
-              gh release upload "${TAG}" release-assets/* --clobber
+          if [ "${GITHUB_SERVER_URL}" = "https://github.com" ]; then
+            PRERELEASE_FLAG=""
+            LATEST_FLAG="--latest"
+            if [ "${PRERELEASE}" = "true" ]; then
+              PRERELEASE_FLAG="--prerelease"
+              LATEST_FLAG="--latest=false"
+            fi
+
+            if [ "${ROLLING_TAG}" = "true" ]; then
+              if gh release view "${TAG}" >/dev/null 2>&1; then
+                gh release edit "${TAG}" \
+                  --title "${RELEASE_TITLE}" \
+                  --notes "${RELEASE_NOTES}" \
+                  ${LATEST_FLAG}
+                gh release upload "${TAG}" release-assets/* --clobber
+              else
+                gh release create "${TAG}" release-assets/* \
+                  --title "${RELEASE_TITLE}" \
+                  --notes "${RELEASE_NOTES}" \
+                  ${PRERELEASE_FLAG} \
+                  ${LATEST_FLAG}
+              fi
             else
-              gh release create "${TAG}" release-assets/* \
-                --title "${RELEASE_TITLE}" \
-                --notes "${RELEASE_NOTES}" \
-                ${PRERELEASE_FLAG} \
-                ${LATEST_FLAG}
+              if gh release view "${TAG}" >/dev/null 2>&1; then
+                gh release upload "${TAG}" release-assets/* --clobber
+              else
+                gh release create "${TAG}" release-assets/* \
+                  --title "${RELEASE_TITLE}" \
+                  --generate-notes \
+                  ${PRERELEASE_FLAG}
+              fi
             fi
           else
-            if gh release view "${TAG}" >/dev/null 2>&1; then
-              gh release upload "${TAG}" release-assets/* --clobber
+            # Gitea Actions REST API release publisher
+            API_BASE="${GITHUB_API_URL%/}/repos/${GITHUB_REPOSITORY}/releases"
+            REL_JSON="$(curl -sS -H "Authorization: token ${GH_TOKEN}" "${API_BASE}/tags/${TAG}" || true)"
+            REL_ID="$(printf '%s' "${REL_JSON}" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("id",""))' 2>/dev/null || true)"
+
+            PAYLOAD="$(COMMIT_SHA="${COMMIT_SHA}" RELEASE_TITLE="${RELEASE_TITLE}" RELEASE_NOTES="${RELEASE_NOTES}" python3 -c 'import json,os; print(json.dumps({
+              "tag_name": os.environ["TAG"],
+              "target_commitish": os.environ["COMMIT_SHA"],
+              "name": os.environ["RELEASE_TITLE"],
+              "body": os.environ["RELEASE_NOTES"],
+              "draft": False,
+              "prerelease": os.environ["PRERELEASE"] == "true",
+            }))')"
+
+            if [ -n "${REL_ID}" ]; then
+              curl -fsS -X PATCH \
+                -H "Authorization: token ${GH_TOKEN}" \
+                -H "Content-Type: application/json" \
+                -d "${PAYLOAD}" \
+                "${API_BASE}/${REL_ID}" >/dev/null
+
+              # Delete existing assets before re-uploading (equivalent to --clobber)
+              EXISTING_ASSETS="$(curl -fsS -H "Authorization: token ${GH_TOKEN}" "${API_BASE}/${REL_ID}/assets")"
+              for aid in $(printf '%s' "${EXISTING_ASSETS}" | python3 -c 'import json,sys; [print(a["id"]) for a in json.load(sys.stdin)]'); do
+                curl -fsS -X DELETE -H "Authorization: token ${GH_TOKEN}" "${API_BASE}/${REL_ID}/assets/${aid}" >/dev/null
+              done
             else
-              gh release create "${TAG}" release-assets/* \
-                --title "ippeek C++20 ${TAG}" \
-                --generate-notes \
-                ${PRERELEASE_FLAG}
+              CREATED="$(curl -fsS -X POST \
+                -H "Authorization: token ${GH_TOKEN}" \
+                -H "Content-Type: application/json" \
+                -d "${PAYLOAD}" \
+                "${API_BASE}")"
+              REL_ID="$(printf '%s' "${CREATED}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
             fi
+
+            for asset in release-assets/*; do
+              [ -f "${asset}" ] || continue
+              fname="$(basename "${asset}")"
+              echo "Uploading ${fname} to Gitea release ${TAG} (id=${REL_ID})..."
+              curl -fsS -X POST \
+                -H "Authorization: token ${GH_TOKEN}" \
+                -F "attachment=@${asset}" \
+                "${API_BASE}/${REL_ID}/assets?name=${fname}" >/dev/null
+            done
           fi

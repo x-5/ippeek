@@ -174,12 +174,11 @@ jobs:
           set -euo pipefail
           mkdir -p static-out
           VER="ci-${GITHUB_SHA::7}-cpp"
-          docker run --rm \
-            -v "${PWD}:/src:ro" \
-            -v "${PWD}/static-out:/out" \
+          CID="$(docker create \
             -e VER="${VER}" \
             alpine:3.20 sh -c '
               set -euo pipefail
+              mkdir -p /out
               apk add --no-cache \
                 g++ cmake ninja linux-headers file \
                 openssl-dev openssl-libs-static
@@ -200,7 +199,13 @@ jobs:
                 grep -qi "static" /tmp/f.txt
                 "/out/ippeek-cpp-${label}-linux-amd64" -version
               done
-            '
+            ')"
+          trap 'docker rm -f "${CID}" >/dev/null 2>&1 || true' EXIT
+          docker cp "${PWD}" "${CID}:/src"
+          docker start -a "${CID}"
+          docker cp "${CID}:/out/." ./static-out/
+          docker rm -f "${CID}" >/dev/null 2>&1 || true
+          trap - EXIT
 
           UPX_VERSION="5.0.2"
           curl -fsSL "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-amd64_linux.tar.xz" -o /tmp/upx.tar.xz
