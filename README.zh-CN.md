@@ -22,7 +22,7 @@
 - **RESTful `/api/v1/*` API + 快捷 `/ip` 路由**：
   - 三通道多 Token 常量时间鉴权：`Authorization: Bearer`、`X-API-Key` 与可选 Query `?token=`。
   - 双安全响应模式：默认开启 `stealth_mode = true`（不合规请求全路径 **444 静默 0 字节断连**），可切换为标准 RESTful 错误响应模式。
-  - 受信任反代 CIDR 白名单（`trusted_proxies`）、双层并发连接限流、应用层单 IP QPS 令牌桶限流与 `refresh=1` 冷却防击穿。
+  - 受信任反代 CIDR 白名单（`trusted_proxies` 默认启用并限制为回环网段 `127.0.0.0/8` 与 `::1/128`，原生提取 `CF-Connecting-IP`、`True-Client-IP`、`X-Forwarded-For` 自右向左最右非受信任跳、`X-Real-IP` 及 RFC 7239 `Forwarded`，本机 `cloudflared` / Nginx / Caddy 开箱即用，外网直连防伪造）、双层并发连接限流、应用层单 IP QPS 令牌桶限流与 `refresh=1` 冷却防击穿。
 - **内置主动上报引擎（`server` / `agent` / `hybrid` 三模式）**：
   - `agent` 纯上报模式不监听任何入站端口，入站攻击面归零，专为 CGNAT / 家宽内网 / 禁入站主机设计。
   - Linux Netlink 实时变更监听（滑动窗口去抖）+ 周期变更巡检 + 周期心跳保活。
@@ -69,6 +69,8 @@ make test-all
 ```bash
 ./build-release/ippeek -listen 127.0.0.1:8080 -token "NEW_SECRET,OLD_SECRET"
 ```
+
+- **Cloudflare Tunnel / 反向代理客户端来源 IP**：默认 `trust_proxy = true` 且 `trusted_proxies = ["127.0.0.0/8", "::1/128"]`。当 `cloudflared`、Nginx 或 Caddy 部署在本机回环转发至 `ippeek` 时，无需额外配置即可正确显示真实访客 `client_ip`（优先取 `CF-Connecting-IP`）；若代理运行在 Docker/内网容器（如 `172.16.0.0/12`），可通过 `-trusted-proxies "127.0.0.0/8,::1/128,172.16.0.0/12"` 或 `IPPEEK_TRUSTED_PROXIES` 指定受信任代理网段。
 
 ### 2. Agent 模式（零入站端口纯主动上报）
 

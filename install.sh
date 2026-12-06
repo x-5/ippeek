@@ -27,6 +27,8 @@ MODE="server"
 LISTEN="127.0.0.1:8080"
 TOKEN=""
 STEALTH_MODE="true"
+TRUST_PROXY="true"
+TRUSTED_PROXIES="127.0.0.0/8,::1/128"
 QUIET_DROPS="false"
 NODE_ID=""
 REPORT_URL=""
@@ -68,6 +70,9 @@ ippeek Debian / Ubuntu 一键管理脚本
   --version <TAG>           指定发布标签（默认 latest）
   --config <FILE>           使用自定义 config.toml 配置文件
   --force-config            覆盖已有的 /etc/ippeek/config.toml
+  --trust-proxy             启用反向代理真实来源 IP 提取（默认开启，支持 Cloudflare Tunnel）
+  --no-trust-proxy          禁用反向代理真实来源 IP 提取
+  --trusted-proxies <CIDRS> 受信任反代 CIDR 列表，逗号分隔（默认 127.0.0.0/8,::1/128）
   --no-stealth              关闭 444 隐身模式，返回标准 RESTful 错误码
   --quiet-drops             静默 444 丢弃日志
   --node-id <ID>            主动上报节点标识（agent/hybrid 模式）
@@ -447,7 +452,7 @@ write_config() {
 		return
 	fi
 
-	local tokens_toml="" item trimmed
+	local tokens_toml="" proxies_toml="" item trimmed
 	if [ -n "${TOKEN}" ]; then
 		local IFS=','
 		for item in ${TOKEN}; do
@@ -457,6 +462,18 @@ write_config() {
 				tokens_toml="${tokens_toml}, "
 			fi
 			tokens_toml="${tokens_toml}\"$(toml_escape "${trimmed}")\""
+		done
+	fi
+
+	if [ -n "${TRUSTED_PROXIES}" ]; then
+		local IFS=','
+		for item in ${TRUSTED_PROXIES}; do
+			trimmed="$(printf '%s' "${item}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+			[ -n "${trimmed}" ] || continue
+			if [ -n "${proxies_toml}" ]; then
+				proxies_toml="${proxies_toml}, "
+			fi
+			proxies_toml="${proxies_toml}\"$(toml_escape "${trimmed}")\""
 		done
 	fi
 
@@ -475,6 +492,8 @@ write_config() {
 		printf 'stealth_mode = %s\n' "${STEALTH_MODE}"
 		printf 'enable_legacy_route = true\n'
 		printf 'allow_query_token = true\n'
+		printf 'trust_proxy = %s\n' "${TRUST_PROXY}"
+		printf 'trusted_proxies = [%s]\n' "${proxies_toml}"
 		printf 'quiet_drops = %s\n\n' "${QUIET_DROPS}"
 
 		printf '[probe]\n'
@@ -862,6 +881,9 @@ while [ $# -gt 0 ]; do
 		--version)         [ $# -ge 2 ] || die "$1 需要参数"; VERSION="$2"; shift 2 ;;
 		--config)          [ $# -ge 2 ] || die "$1 需要参数"; CUSTOM_CONFIG="$2"; shift 2 ;;
 		--force-config)    FORCE_CONFIG="true"; shift ;;
+		--trust-proxy)     TRUST_PROXY="true"; shift ;;
+		--no-trust-proxy)  TRUST_PROXY="false"; shift ;;
+		--trusted-proxies) [ $# -ge 2 ] || die "$1 需要参数"; TRUSTED_PROXIES="$2"; shift 2 ;;
 		--no-stealth)      STEALTH_MODE="false"; shift ;;
 		--quiet-drops)     QUIET_DROPS="true"; shift ;;
 		--node-id)         [ $# -ge 2 ] || die "$1 需要参数"; NODE_ID="$2"; shift 2 ;;

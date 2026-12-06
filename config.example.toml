@@ -40,9 +40,12 @@ allow_query_token = true
 # 是否允许 /api/v1/health 免鉴权访问（公网隐身部署建议保持 false）
 public_health = false
 
-# 反向代理信任配置：仅当 TCP 对端 IP 命中 trusted_proxies CIDR 时才解析 X-Forwarded-For / X-Real-IP
-trust_proxy = false
-trusted_proxies = ["127.0.0.1/32", "::1/128"]
+# 反向代理与 Cloudflare Tunnel 信任配置：
+# 默认仅信任本机回环地址（127.0.0.0/8、::1/128），外网直连发送的伪造代理头会被自动忽略。
+# 仅当 TCP 对端 IP 命中 trusted_proxies 时，才依次提取 CF-Connecting-IP / True-Client-IP / X-Forwarded-For / X-Real-IP / Forwarded；
+# 若 cloudflared / Nginx / Caddy 运行在其他 Docker 容器或内网主机，请将对应内网网段（如 "172.16.0.0/12"）加入 trusted_proxies。
+trust_proxy = true
+trusted_proxies = ["127.0.0.0/8", "::1/128"]
 
 # 是否静默 444 丢弃日志（不影响正常访问日志）
 quiet_drops = false

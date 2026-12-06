@@ -223,7 +223,19 @@ max_retries = 2
             assert body["api_version"] == "v1"
             assert body["node_id"] == "e2e-hybrid-node"
             assert body["ipv4"]["ip"] == "127.0.0.1"
+            assert body["client_ip"] == "127.0.0.1"
             print("[OK] GET /api/v1/ip (Bearer auth) => 200 JSON valid")
+
+            r_cf = run_curl([
+                "-H", "Authorization: Bearer SECRET_V1",
+                "-H", "CF-Connecting-IP: 198.51.100.88",
+                "-H", "X-Forwarded-For: 1.1.1.1, 198.51.100.88",
+                f"http://127.0.0.1:{api_port}/api/v1/ip?iface=lo&source=local",
+            ])
+            assert r_cf.returncode == 0, r_cf.stderr
+            cf_body = json.loads(r_cf.stdout)
+            assert cf_body["client_ip"] == "198.51.100.88", f"Expected 198.51.100.88, got {cf_body.get('client_ip')}"
+            print("[OK] GET /api/v1/ip (Cloudflare Tunnel CF-Connecting-IP) => client_ip=198.51.100.88")
 
             r = run_curl([
                 "-H", "X-API-Key: SECRET_V1",
@@ -257,6 +269,16 @@ max_retries = 2
             ])
             assert r.returncode == 0 and r.stdout == "127.0.0.1"
             print("[OK] Legacy GET /ip?token=...&v=4&iface=lo&source=local => '127.0.0.1'")
+
+            r_leg_cf = run_curl([
+                "-H", "CF-Connecting-IP: 198.51.100.88",
+                "-H", "X-Forwarded-For: 1.1.1.1, 198.51.100.88",
+                f"http://127.0.0.1:{api_port}/ip?token=SECRET_V1&iface=lo&source=local",
+            ])
+            assert r_leg_cf.returncode == 0, r_leg_cf.stderr
+            leg_cf_body = json.loads(r_leg_cf.stdout)
+            assert leg_cf_body["client_ip"] == "198.51.100.88"
+            print("[OK] Legacy GET /ip (Cloudflare Tunnel CF-Connecting-IP) => client_ip=198.51.100.88")
 
             for bad_url in [
                 f"http://127.0.0.1:{api_port}/",

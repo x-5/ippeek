@@ -15,13 +15,24 @@
 
 namespace ippeek::http {
 
+// Reverse-proxy / CDN client IP headers in precedence order (normalized lowercase keys).
+struct ProxyHeaders {
+    std::string_view cf_connecting_ip{};
+    std::string_view true_client_ip{};
+    std::string_view x_forwarded_for{};
+    std::string_view x_real_ip{};
+    std::string_view forwarded{};
+};
+
 // Matches peer IP against configured trusted proxy CIDR ranges and extracts client IP
-// from X-Forwarded-For / X-Real-IP safely.
+// from Cloudflare / reverse-proxy headers safely.
 class TrustedProxyMatcher {
 public:
     TrustedProxyMatcher(bool enabled, const std::vector<std::string>& cidr_list);
 
     [[nodiscard]] bool is_trusted_peer(std::string_view peer_ip) const noexcept;
+    [[nodiscard]] std::string extract_client_ip(std::string_view peer_ip,
+                                                const ProxyHeaders& headers) const;
     [[nodiscard]] std::string extract_client_ip(std::string_view peer_ip,
                                                 std::string_view x_forwarded_for,
                                                 std::string_view x_real_ip) const;

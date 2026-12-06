@@ -88,6 +88,8 @@ tokens = ["${token}"]
 stealth_mode = true
 enable_legacy_route = true
 allow_query_token = true
+trust_proxy = true
+trusted_proxies = ["127.0.0.0/8", "::1/128"]
 
 [probe]
 cache_ttl = "60s"

@@ -316,14 +316,75 @@ TEST_CASE("trusted_proxy_matcher_cidr_and_fallbacks") {
     REQUIRE(matcher.is_trusted_peer("::ffff:127.0.0.1"));
     REQUIRE(!matcher.is_trusted_peer("192.168.1.1"));
 
-    // Trusted peer => prefers first valid X-Forwarded-For entry.
+    // Trusted peer => walks X-Forwarded-For right-to-left skipping trusted hops.
     REQUIRE_EQ(matcher.extract_client_ip("10.1.2.3", "203.0.113.9, 10.1.2.3", "198.51.100.1"), "203.0.113.9");
+    // Client-spoofed left entry inside XFF does not fool right-to-left resolution.
+    REQUIRE_EQ(matcher.extract_client_ip("127.0.0.1", "1.1.1.1, 203.0.113.55", ""), "203.0.113.55");
+    REQUIRE_EQ(matcher.extract_client_ip("127.0.0.1", "1.1.1.1, 198.51.100.20, 10.1.2.3", ""), "198.51.100.20");
     // Invalid XFF falls back to valid X-Real-IP.
     REQUIRE_EQ(matcher.extract_client_ip("127.0.0.1", "not-an-ip, 10.0.0.1", "2001:db8::42"), "2001:db8::42");
     // Both invalid => falls back to peer_ip.
     REQUIRE_EQ(matcher.extract_client_ip("127.0.0.1", "garbage", "also-garbage"), "127.0.0.1");
     // Untrusted peer => ignores spoofed headers.
     REQUIRE_EQ(matcher.extract_client_ip("198.51.100.99", "1.1.1.1", "8.8.8.8"), "198.51.100.99");
+}
+
+TEST_CASE("trusted_proxy_matcher_cloudflare_and_rfc7239_forwarded") {
+    TrustedProxyMatcher matcher(true, {"127.0.0.0/8", "10.0.0.0/8", "::1/128"});
+
+    // Cloudflare Tunnel (cloudflared on 127.0.0.1 / ::1): CF-Connecting-IP wins over spoofed XFF.
+    REQUIRE_EQ(matcher.extract_client_ip("127.0.0.1",
+                                         ProxyHeaders{
+                                             .cf_connecting_ip = "203.0.113.55",
+                                             .x_forwarded_for = "1.1.1.1, 203.0.113.55",
+                                             .x_real_ip = "198.51.100.2",
+                                         }),
+               "203.0.113.55");
+    REQUIRE_EQ(matcher.extract_client_ip("::1",
+                                         ProxyHeaders{
+                                             .cf_connecting_ip = "2408:8207::1234",
+                                         }),
+               "2408:8207::1234");
+    REQUIRE_EQ(matcher.extract_client_ip("::ffff:127.0.0.1",
+                                         ProxyHeaders{
+                                             .cf_connecting_ip = "::ffff:198.51.100.77",
+                                         }),
+               "198.51.100.77");
+
+    // True-Client-IP and IPv4:port / [IPv6]:port parsing.
+    REQUIRE_EQ(matcher.extract_client_ip("127.0.0.1",
+                                         ProxyHeaders{
+                                             .true_client_ip = "203.0.113.77:54321",
+                                         }),
+               "203.0.113.77");
+    REQUIRE_EQ(matcher.extract_client_ip("127.0.0.1",
+                                         ProxyHeaders{
+                                             .cf_connecting_ip = "\"[2001:db8:cafe::17]:443\"",
+                                         }),
+               "2001:db8:cafe::17");
+
+    // Comma-joined forged/duplicate CF-Connecting-IP is rejected and safely falls back to XFF.
+    REQUIRE_EQ(matcher.extract_client_ip("127.0.0.1",
+                                         ProxyHeaders{
+                                             .cf_connecting_ip = "1.1.1.1, 2.2.2.2",
+                                             .x_forwarded_for = "198.51.100.44",
+                                         }),
+               "198.51.100.44");
+
+    // RFC 7239 Forwarded right-to-left parsing.
+    REQUIRE_EQ(matcher.extract_client_ip("127.0.0.1",
+                                         ProxyHeaders{
+                                             .forwarded = "for=1.1.1.1, for=\"[2001:db8:cafe::17]:4711\";proto=https, for=10.1.2.3",
+                                         }),
+               "2001:db8:cafe::17");
+
+    // Direct internet peer cannot spoof CF-Connecting-IP.
+    REQUIRE_EQ(matcher.extract_client_ip("198.51.100.99",
+                                         ProxyHeaders{
+                                             .cf_connecting_ip = "8.8.8.8",
+                                             .x_forwarded_for = "1.1.1.1",
+                                         }),
+               "198.51.100.99");
 }
 
 TEST_CASE("connection_limiter_per_ip_global_and_raii") {

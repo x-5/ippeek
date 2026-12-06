@@ -1033,4 +1033,100 @@ TEST_CASE("server_bounded_graceful_shutdown") {
     h.server->stop();
 }
 
+TEST_CASE("server_cloudflare_tunnel_client_ip_and_spoofing_protection") {
+    // Use default ServerConfig (trust_proxy=true, trusted_proxies={"127.0.0.0/8", "::1/128"})
+    // to verify Cloudflare Tunnel works out-of-the-box without explicit proxy flags.
+    config::AppConfig cfg;
+    cfg.server.qps_per_ip = 0.0;
+    TestHarness h(cfg);
+
+    // 1. Direct loopback access with no proxy headers => stays 127.0.0.1.
+    {
+        const auto resp = parse_full_response(send_and_read_all(
+            h.port(),
+            "GET /api/v1/ip HTTP/1.1\r\nHost: localhost\r\n"
+            "Authorization: Bearer secret-primary\r\nConnection: close\r\n\r\n"));
+        REQUIRE_EQ(resp.status, 200);
+        auto j = core::JsonValue::parse(resp.body);
+        REQUIRE(j.has_value());
+        REQUIRE_EQ(j.value().find("client_ip")->as_string(), "127.0.0.1");
+    }
+
+    // 2. Cloudflare Tunnel IPv4 visitor (CF-Connecting-IP overrides spoofed XFF leftmost IP)
+    //    verified on both /api/v1/ip and legacy /ip routes, plus access log remote field.
+    {
+        const auto resp_v1 = parse_full_response(send_and_read_all(
+            h.port(),
+            "GET /api/v1/ip HTTP/1.1\r\nHost: ip.example.com\r\n"
+            "Authorization: Bearer secret-primary\r\n"
+            "CF-Connecting-IP: 203.0.113.88\r\n"
+            "X-Forwarded-For: 1.1.1.1, 203.0.113.88\r\n"
+            "Connection: close\r\n\r\n"));
+        REQUIRE_EQ(resp_v1.status, 200);
+        auto j1 = core::JsonValue::parse(resp_v1.body);
+        REQUIRE(j1.has_value());
+        REQUIRE_EQ(j1.value().find("client_ip")->as_string(), "203.0.113.88");
+
+        const auto resp_leg = parse_full_response(send_and_read_all(
+            h.port(),
+            "GET /ip?token=secret-primary HTTP/1.1\r\nHost: ip.example.com\r\n"
+            "CF-Connecting-IP: 203.0.113.88\r\n"
+            "X-Forwarded-For: 1.1.1.1, 203.0.113.88\r\n"
+            "Connection: close\r\n\r\n"));
+        REQUIRE_EQ(resp_leg.status, 200);
+        auto j2 = core::JsonValue::parse(resp_leg.body);
+        REQUIRE(j2.has_value());
+        REQUIRE_EQ(j2.value().find("client_ip")->as_string(), "203.0.113.88");
+    }
+
+    // 3. Cloudflare Tunnel IPv6 visitor via CF-Connecting-IP.
+    {
+        const auto resp = parse_full_response(send_and_read_all(
+            h.port(),
+            "GET /api/v1/ip HTTP/1.1\r\nHost: ip.example.com\r\n"
+            "Authorization: Bearer secret-primary\r\n"
+            "CF-Connecting-IP: 2408:8207::abcd\r\n"
+            "Connection: close\r\n\r\n"));
+        REQUIRE_EQ(resp.status, 200);
+        auto j = core::JsonValue::parse(resp.body);
+        REQUIRE(j.has_value());
+        REQUIRE_EQ(j.value().find("client_ip")->as_string(), "2408:8207::abcd");
+    }
+
+    // 4. Unauthorized request behind cloudflared => 444 drop & logs real remote IP.
+    {
+        const std::string raw = send_and_read_all(
+            h.port(),
+            "GET /api/v1/ip HTTP/1.1\r\nHost: ip.example.com\r\n"
+            "CF-Connecting-IP: 198.51.100.66\r\n"
+            "Connection: close\r\n\r\n");
+        REQUIRE_EQ(raw.size(), static_cast<std::size_t>(0));
+    }
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    const std::string logs = h.captured_logs();
+    REQUIRE_CONTAINS(logs, "remote=203.0.113.88");
+    REQUIRE_CONTAINS(logs, "remote=2408:8207::abcd");
+    REQUIRE_CONTAINS(logs, "remote=198.51.100.66");
+
+    // 5. Disabling trust_proxy via hot reload reverts to peer_ip (127.0.0.1).
+    config::AppConfig next_cfg = *h.config_store->get();
+    next_cfg.server.trust_proxy = false;
+    h.config_store->update(std::move(next_cfg));
+    h.router->on_config_reloaded();
+
+    {
+        const auto resp = parse_full_response(send_and_read_all(
+            h.port(),
+            "GET /api/v1/ip HTTP/1.1\r\nHost: ip.example.com\r\n"
+            "Authorization: Bearer secret-primary\r\n"
+            "CF-Connecting-IP: 203.0.113.88\r\n"
+            "Connection: close\r\n\r\n"));
+        REQUIRE_EQ(resp.status, 200);
+        auto j = core::JsonValue::parse(resp.body);
+        REQUIRE(j.has_value());
+        REQUIRE_EQ(j.value().find("client_ip")->as_string(), "127.0.0.1");
+    }
+}
+
 IPPEEK_TEST_MAIN()

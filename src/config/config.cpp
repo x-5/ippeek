@@ -1,6 +1,7 @@
 #include "ippeek/config/config.hpp"
 
 #include "ippeek/core/toml.hpp"
+#include "ippeek/net/ip_addr.hpp"
 #include "ippeek/version.hpp"
 
 #include <cmath>
@@ -726,6 +727,9 @@ core::Result<void> apply_env_vars(const std::map<std::string, std::string>* env_
     };
 
     if (auto r = apply_bool_env("IPPEEK_TRUST_PROXY", cfg.server.trust_proxy); !r) return r;
+    if (auto v = get_non_empty("IPPEEK_TRUSTED_PROXIES")) {
+        cfg.server.trusted_proxies = split_csv(*v);
+    }
     if (auto r = apply_bool_env("IPPEEK_QUIET_DROPS", cfg.server.quiet_drops); !r) return r;
     if (auto r = apply_bool_env("IPPEEK_STEALTH", cfg.server.stealth_mode); !r) return r;
     if (auto r = apply_bool_env("IPPEEK_LEGACY_ROUTE", cfg.server.enable_legacy_route); !r) return r;
@@ -789,9 +793,9 @@ core::Result<ParsedFlag> parse_flag_syntax(std::string_view arg) {
 bool flag_takes_value(std::string_view name) noexcept {
     return name == "config" || name == "c" || name == "mode" || name == "node-id" ||
            name == "log-level" || name == "log-format" || name == "listen" || name == "token" ||
-           name == "cache-ttl" || name == "probe-timeout" || name == "v4-probes" ||
-           name == "v6-probes" || name == "report-url" || name == "report-interval" ||
-           name == "report-token" || name == "report-hmac-secret";
+           name == "trusted-proxies" || name == "cache-ttl" || name == "probe-timeout" ||
+           name == "v4-probes" || name == "v6-probes" || name == "report-url" ||
+           name == "report-interval" || name == "report-token" || name == "report-hmac-secret";
 }
 
 }  // namespace
@@ -848,7 +852,8 @@ std::string usage_text() {
         << "  -legacy-route[=true|false]        Enable legacy / route (IPPEEK_LEGACY_ROUTE, default: true)\n"
         << "  -allow-query-token[=true|false]   Allow ?token= query auth (IPPEEK_ALLOW_QUERY_TOKEN, default: true)\n"
         << "  -public-health[=true|false]       Allow unauthenticated /healthz (IPPEEK_PUBLIC_HEALTH, default: false)\n"
-        << "  -trust-proxy[=true|false]         Trust X-Forwarded-For / X-Real-IP (IPPEEK_TRUST_PROXY, default: false)\n"
+        << "  -trust-proxy[=true|false]         Trust CF-Connecting-IP / XFF / X-Real-IP / Forwarded from trusted_proxies (IPPEEK_TRUST_PROXY, default: true)\n"
+        << "  -trusted-proxies <cidr1,...>      Trusted proxy CIDRs/IPs (IPPEEK_TRUSTED_PROXIES, default: 127.0.0.0/8,::1/128)\n"
         << "  -quiet-drops[=true|false]         Suppress 444 drop logs (IPPEEK_QUIET_DROPS, default: false)\n"
         << "\n"
         << "Probe options:\n"
@@ -885,6 +890,15 @@ core::Result<void> validate_config(const AppConfig& cfg) {
             if (tok.empty()) {
                 return core::Result<void>::fail(core::ErrorCode::InvalidConfig,
                                                 "server.tokens must not contain empty tokens");
+            }
+        }
+        for (const auto& entry : cfg.server.trusted_proxies) {
+            const std::string_view trimmed = trim_ascii(entry);
+            if (trimmed.empty() ||
+                (!net::CidrPrefix::parse(trimmed).has_value() && !net::IpAddr::parse(trimmed).has_value())) {
+                return core::Result<void>::fail(
+                    core::ErrorCode::InvalidConfig,
+                    "invalid server.trusted_proxies entry: " + entry);
             }
         }
         if (cfg.server.read_header_timeout <= core::Milliseconds{0}) {
@@ -1210,6 +1224,10 @@ core::Result<AppConfig> load_config(const std::vector<std::string>& args,
             if (auto r = parse_bool_opt(cfg.server.trust_proxy); !r) {
                 return core::Result<AppConfig>::fail(r.error());
             }
+        } else if (f.name == "trusted-proxies") {
+            auto v = next_val();
+            if (!v) return core::Result<AppConfig>::fail(v.error());
+            cfg.server.trusted_proxies = split_csv(v.value());
         } else if (f.name == "quiet-drops") {
             if (auto r = parse_bool_opt(cfg.server.quiet_drops); !r) {
                 return core::Result<AppConfig>::fail(r.error());

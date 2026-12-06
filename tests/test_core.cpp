@@ -854,4 +854,45 @@ TEST_CASE("config: ConfigStore atomic snapshot update and concurrency") {
     REQUIRE_EQ(store.get()->node_id, "node-199");
 }
 
+TEST_CASE("config: trust_proxy defaults, trusted_proxies env/CLI precedence, and CIDR validation") {
+    std::map<std::string, std::string> env = {
+        {"IPPEEK_TOKEN", "tok-1"},
+    };
+
+    // Defaults: trust_proxy enabled for loopback 127.0.0.0/8 and ::1/128.
+    {
+        auto res = load_config({}, &env);
+        REQUIRE(res.has_value());
+        const auto& c = res.value();
+        REQUIRE_EQ(c.server.trust_proxy, true);
+        REQUIRE_EQ(c.server.trusted_proxies.size(), static_cast<std::size_t>(2));
+        REQUIRE_EQ(c.server.trusted_proxies[0], "127.0.0.0/8");
+        REQUIRE_EQ(c.server.trusted_proxies[1], "::1/128");
+    }
+
+    // Env IPPEEK_TRUSTED_PROXIES and CLI -trusted-proxies / -trust-proxy=false overrides.
+    {
+        std::map<std::string, std::string> env2 = {
+            {"IPPEEK_TOKEN", "tok-1"},
+            {"IPPEEK_TRUSTED_PROXIES", "172.16.0.0/12, 10.0.0.0/8"},
+        };
+        auto r_env = load_config({}, &env2);
+        REQUIRE(r_env.has_value());
+        REQUIRE_EQ(r_env.value().server.trusted_proxies.size(), static_cast<std::size_t>(2));
+        REQUIRE_EQ(r_env.value().server.trusted_proxies[0], "172.16.0.0/12");
+        REQUIRE_EQ(r_env.value().server.trusted_proxies[1], "10.0.0.0/8");
+
+        auto r_cli = load_config({"-trusted-proxies", "192.168.1.0/24, ::1", "-trust-proxy=false"}, &env2);
+        REQUIRE(r_cli.has_value());
+        REQUIRE_EQ(r_cli.value().server.trust_proxy, false);
+        REQUIRE_EQ(r_cli.value().server.trusted_proxies.size(), static_cast<std::size_t>(2));
+        REQUIRE_EQ(r_cli.value().server.trusted_proxies[0], "192.168.1.0/24");
+        REQUIRE_EQ(r_cli.value().server.trusted_proxies[1], "::1");
+    }
+
+    // Invalid trusted_proxies entries rejected.
+    REQUIRE(!load_config({"-trusted-proxies", "bad-cidr"}, &env).has_value());
+    REQUIRE(!load_config({"-trusted-proxies", "127.0.0.1/33"}, &env).has_value());
+}
+
 IPPEEK_TEST_MAIN()

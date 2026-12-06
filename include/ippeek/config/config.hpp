@@ -31,8 +31,8 @@ struct ServerConfig {
     bool enable_legacy_route{true};
     bool allow_query_token{true};
     bool public_health{false};
-    bool trust_proxy{false};
-    std::vector<std::string> trusted_proxies{"127.0.0.1/32", "::1/128"};
+    bool trust_proxy{true};
+    std::vector<std::string> trusted_proxies{"127.0.0.0/8", "::1/128"};
     bool quiet_drops{false};
 
     core::Milliseconds read_header_timeout{2000};

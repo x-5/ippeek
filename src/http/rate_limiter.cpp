@@ -1,8 +1,10 @@
 #include "ippeek/http/rate_limiter.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -20,12 +22,204 @@ namespace {
     return s;
 }
 
+[[nodiscard]] bool ascii_iequals(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        const auto ca = static_cast<unsigned char>(a[i]);
+        const auto cb = static_cast<unsigned char>(b[i]);
+        const unsigned char la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca + ('a' - 'A')) : ca;
+        const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb + ('a' - 'A')) : cb;
+        if (la != lb) {
+            return false;
+        }
+    }
+    return true;
+}
+
 [[nodiscard]] net::IpAddr unwrap_v4_mapped(const net::IpAddr& addr) noexcept {
     if (addr.is_v4_mapped_v6()) {
         const auto& b = addr.raw_bytes();
         return net::IpAddr::from_v4_bytes({b[12], b[13], b[14], b[15]});
     }
     return addr.without_scope();
+}
+
+[[nodiscard]] bool parse_port_1_65535(std::string_view s) noexcept {
+    if (s.empty() || s.size() > 5U) {
+        return false;
+    }
+    for (const char c : s) {
+        if (c < '0' || c > '9') {
+            return false;
+        }
+    }
+    std::uint32_t port = 0;
+    const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), port);
+    return ec == std::errc{} && ptr == s.data() + s.size() && port >= 1U && port <= 65535U;
+}
+
+// Parses a single forwarded IP token (bare IP, quoted string, [ipv6]:port, or ipv4:port)
+// and unwraps IPv4-mapped IPv6 addresses to canonical form.
+[[nodiscard]] std::optional<net::IpAddr> parse_forwarded_ip_token(std::string_view raw) noexcept {
+    std::string_view s = trim_spaces(raw);
+    if (s.size() >= 2U && s.front() == '"' && s.back() == '"') {
+        s.remove_prefix(1);
+        s.remove_suffix(1);
+        s = trim_spaces(s);
+    }
+    if (s.empty() || s.find(',') != std::string_view::npos || s.find(';') != std::string_view::npos) {
+        return std::nullopt;
+    }
+
+    if (const auto ip = net::IpAddr::parse(s); ip.has_value()) {
+        return unwrap_v4_mapped(*ip);
+    }
+
+    if (s.front() == '[') {
+        const std::size_t rb = s.find(']');
+        if (rb == std::string_view::npos || rb <= 1U) {
+            return std::nullopt;
+        }
+        if (rb + 1U < s.size()) {
+            if (s[rb + 1U] != ':' || !parse_port_1_65535(s.substr(rb + 2U))) {
+                return std::nullopt;
+            }
+        }
+        const auto ip = net::IpAddr::parse(s.substr(1U, rb - 1U));
+        if (!ip.has_value() || !ip->is_v6()) {
+            return std::nullopt;
+        }
+        return unwrap_v4_mapped(*ip);
+    }
+
+    const std::size_t colon = s.find(':');
+    if (colon != std::string_view::npos && s.find(':', colon + 1U) == std::string_view::npos) {
+        if (!parse_port_1_65535(s.substr(colon + 1U))) {
+            return std::nullopt;
+        }
+        const auto ip = net::IpAddr::parse(s.substr(0U, colon));
+        if (!ip.has_value() || !ip->is_v4()) {
+            return std::nullopt;
+        }
+        return *ip;
+    }
+
+    return std::nullopt;
+}
+
+// Splits `text` by `sep` outside `"..."` quoted strings.
+[[nodiscard]] std::vector<std::string_view> split_unquoted(std::string_view text, char sep) {
+    std::vector<std::string_view> out;
+    bool in_quotes = false;
+    bool escaped = false;
+    std::size_t start = 0;
+
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (in_quotes) {
+            if (escaped) {
+                escaped = false;
+            } else if (c == '\\') {
+                escaped = true;
+            } else if (c == '"') {
+                in_quotes = false;
+            }
+            continue;
+        }
+        if (c == '"') {
+            in_quotes = true;
+            continue;
+        }
+        if (c == sep) {
+            const std::string_view item = trim_spaces(text.substr(start, i - start));
+            if (!item.empty()) {
+                out.push_back(item);
+            }
+            start = i + 1U;
+        }
+    }
+
+    const std::string_view tail = trim_spaces(text.substr(start));
+    if (!tail.empty()) {
+        out.push_back(tail);
+    }
+    return out;
+}
+
+// Walks X-Forwarded-For right-to-left: skips valid trusted proxies and returns the
+// rightmost untrusted client IP so attacker-prepended XFF entries cannot spoof client_ip.
+[[nodiscard]] std::optional<std::string> extract_xff_client_ip(std::string_view xff,
+                                                                 const TrustedProxyMatcher& matcher) {
+    std::vector<std::string_view> hops;
+    std::size_t pos = 0;
+    while (pos <= xff.size()) {
+        const std::size_t comma = xff.find(',', pos);
+        const std::string_view part = trim_spaces(
+            comma == std::string_view::npos ? xff.substr(pos) : xff.substr(pos, comma - pos));
+        if (!part.empty()) {
+            hops.push_back(part);
+        }
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        pos = comma + 1U;
+    }
+    if (hops.empty()) {
+        return std::nullopt;
+    }
+
+    std::optional<std::string> leftmost_trusted;
+    for (std::size_t idx = hops.size(); idx-- > 0;) {
+        const auto parsed = parse_forwarded_ip_token(hops[idx]);
+        if (!parsed.has_value()) {
+            return std::nullopt;
+        }
+        std::string ip_str = parsed->to_string();
+        if (!matcher.is_trusted_peer(ip_str)) {
+            return ip_str;
+        }
+        leftmost_trusted = std::move(ip_str);
+    }
+    return leftmost_trusted;
+}
+
+// Parses RFC 7239 Forwarded header right-to-left (extracting `for=` parameter).
+[[nodiscard]] std::optional<std::string> extract_forwarded_rfc7239_ip(std::string_view fwd,
+                                                                       const TrustedProxyMatcher& matcher) {
+    const auto elements = split_unquoted(fwd, ',');
+    if (elements.empty()) {
+        return std::nullopt;
+    }
+
+    std::optional<std::string> leftmost_trusted;
+    for (std::size_t idx = elements.size(); idx-- > 0;) {
+        const auto params = split_unquoted(elements[idx], ';');
+        std::optional<net::IpAddr> found_for;
+        bool has_for_param = false;
+        for (const std::string_view param : params) {
+            const std::size_t eq = param.find('=');
+            if (eq == std::string_view::npos) {
+                continue;
+            }
+            const std::string_view k = trim_spaces(param.substr(0U, eq));
+            if (ascii_iequals(k, "for")) {
+                has_for_param = true;
+                found_for = parse_forwarded_ip_token(param.substr(eq + 1U));
+                break;
+            }
+        }
+        if (!has_for_param || !found_for.has_value()) {
+            return std::nullopt;
+        }
+        std::string ip_str = found_for->to_string();
+        if (!matcher.is_trusted_peer(ip_str)) {
+            return ip_str;
+        }
+        leftmost_trusted = std::move(ip_str);
+    }
+    return leftmost_trusted;
 }
 
 }  // namespace
@@ -69,25 +263,57 @@ bool TrustedProxyMatcher::is_trusted_peer(std::string_view peer_ip) const noexce
 }
 
 std::string TrustedProxyMatcher::extract_client_ip(std::string_view peer_ip,
-                                                   std::string_view x_forwarded_for,
-                                                   std::string_view x_real_ip) const {
-    if (is_trusted_peer(peer_ip)) {
-        if (!x_forwarded_for.empty()) {
-            const std::size_t comma = x_forwarded_for.find(',');
-            const std::string_view first = trim_spaces(
-                comma == std::string_view::npos ? x_forwarded_for : x_forwarded_for.substr(0, comma));
-            if (auto parsed = net::IpAddr::parse(first); parsed.has_value()) {
-                return unwrap_v4_mapped(*parsed).to_string();
-            }
-        }
-        if (!x_real_ip.empty()) {
-            const std::string_view real = trim_spaces(x_real_ip);
-            if (auto parsed = net::IpAddr::parse(real); parsed.has_value()) {
-                return unwrap_v4_mapped(*parsed).to_string();
-            }
+                                                   const ProxyHeaders& headers) const {
+    std::string fallback;
+    if (const auto parsed_peer = net::IpAddr::parse(peer_ip); parsed_peer.has_value()) {
+        fallback = unwrap_v4_mapped(*parsed_peer).to_string();
+    } else {
+        fallback.assign(peer_ip);
+    }
+
+    if (!is_trusted_peer(peer_ip)) {
+        return fallback;
+    }
+
+    if (!headers.cf_connecting_ip.empty()) {
+        if (const auto parsed = parse_forwarded_ip_token(headers.cf_connecting_ip); parsed.has_value()) {
+            return parsed->to_string();
         }
     }
-    return std::string(peer_ip);
+    if (!headers.true_client_ip.empty()) {
+        if (const auto parsed = parse_forwarded_ip_token(headers.true_client_ip); parsed.has_value()) {
+            return parsed->to_string();
+        }
+    }
+    if (!headers.x_forwarded_for.empty()) {
+        if (auto xff_ip = extract_xff_client_ip(headers.x_forwarded_for, *this); xff_ip.has_value()) {
+            return *xff_ip;
+        }
+    }
+    if (!headers.x_real_ip.empty()) {
+        if (const auto parsed = parse_forwarded_ip_token(headers.x_real_ip); parsed.has_value()) {
+            return parsed->to_string();
+        }
+    }
+    if (!headers.forwarded.empty()) {
+        if (auto fwd_ip = extract_forwarded_rfc7239_ip(headers.forwarded, *this); fwd_ip.has_value()) {
+            return *fwd_ip;
+        }
+    }
+
+    return fallback;
+}
+
+std::string TrustedProxyMatcher::extract_client_ip(std::string_view peer_ip,
+                                                   std::string_view x_forwarded_for,
+                                                   std::string_view x_real_ip) const {
+    return extract_client_ip(peer_ip, ProxyHeaders{
+                                          .cf_connecting_ip = {},
+                                          .true_client_ip = {},
+                                          .x_forwarded_for = x_forwarded_for,
+                                          .x_real_ip = x_real_ip,
+                                          .forwarded = {},
+                                      });
 }
 
 // --- ConnectionLimiter ---

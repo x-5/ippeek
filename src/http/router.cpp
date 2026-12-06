@@ -389,7 +389,13 @@ std::string Router::resolve_client_ip(const HttpRequest& req) const {
     if (!matcher) {
         return req.peer_ip;
     }
-    return matcher->extract_client_ip(req.peer_ip, req.header("x-forwarded-for"), req.header("x-real-ip"));
+    return matcher->extract_client_ip(req.peer_ip, ProxyHeaders{
+                                                       .cf_connecting_ip = req.header("cf-connecting-ip"),
+                                                       .true_client_ip = req.header("true-client-ip"),
+                                                       .x_forwarded_for = req.header("x-forwarded-for"),
+                                                       .x_real_ip = req.header("x-real-ip"),
+                                                       .forwarded = req.header("forwarded"),
+                                                   });
 }
 
 bool Router::authenticate(const HttpRequest& req,

@@ -784,7 +784,7 @@ void EpollServer::handle_readable(int epfd, Connection& conn) {
                     work.fd = cfd;
                     work.head_only = head_only;
                     work.req_keep_alive = req_keep_alive;
-                    work.peer_ip = std::move(peer_ip);
+                    work.peer_ip = !req.client_ip.empty() ? std::move(req.client_ip) : std::move(peer_ip);
                     work.method = std::move(method);
                     work.path = std::move(path);
                     work.raw_query = std::move(raw_query);

@@ -19,7 +19,7 @@
 - **RESTful `/api/v1/*` API + Shorthand `/ip` Route**:
   - Multi-channel constant-time multi-token auth (`Authorization: Bearer`, `X-API-Key`, optional `?token=`).
   - Stealth 444 zero-byte drop mode (default) or standard RESTful error responses (`stealth_mode = false`).
-  - Trusted-proxy CIDR whitelist, dual-layer connection limits, per-IP QPS token bucket, and `refresh=1` cooldown protection.
+  - Trusted-proxy CIDR whitelist (`trust_proxy = true` for `127.0.0.0/8`, `::1/128` by default, supporting `CF-Connecting-IP`, `True-Client-IP`, right-to-left `X-Forwarded-For`, `X-Real-IP`, and RFC 7239 `Forwarded` out of the box for `cloudflared` / reverse proxies; configurable via `-trusted-proxies` / `IPPEEK_TRUSTED_PROXIES`), dual-layer connection limits, per-IP QPS token bucket, and `refresh=1` cooldown protection.
 - **Active Reporter (`server` / `agent` / `hybrid` Modes)**:
   - Pure `agent` mode opens zero listening sockets (zero inbound attack surface).
   - Real-time Linux Netlink change watcher with sliding debounce + periodic checks + heartbeats.
