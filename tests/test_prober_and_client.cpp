@@ -336,7 +336,7 @@ TEST_CASE("UdpDnsResolver wire format encoding, decoding, and compression pointe
 }
 
 TEST_CASE("parse_http_url handles query-without-slash, IPv6 brackets, and rejects injection") {
-    // Original Go tiny bug fix: http://host?a=1 => host="host", path_and_query="/?a=1"
+    // Regression check: http://host?a=1 => host="host", path_and_query="/?a=1"
     auto u1 = parse_http_url("http://example.com?a=1&b=2");
     REQUIRE(u1.has_value());
     REQUIRE_EQ(u1.value().scheme, std::string("http"));

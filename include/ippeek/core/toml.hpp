@@ -58,7 +58,7 @@ struct TomlValue {
 // inline arrays (including multi-line arrays), strings (basic & literal), ints, floats, and bools.
 [[nodiscard]] Result<TomlTable> parse_toml(std::string_view input);
 
-// Parses Go-style duration strings such as "500ms", "3s", "1m30s", "2h", "0", or integer seconds when suffixed.
+// Parses human-readable duration strings such as "500ms", "3s", "1m30s", "2h", "0", or integer seconds when suffixed.
 [[nodiscard]] Result<std::chrono::milliseconds> parse_duration(std::string_view text);
 
 }  // namespace ippeek::core

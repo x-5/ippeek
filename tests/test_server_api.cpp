@@ -571,7 +571,7 @@ TEST_CASE("server_legacy_ip_route_go_compatibility") {
     cfg.server.qps_per_ip = 0.0;
     TestHarness h(cfg);
 
-    // 1. Default /ip returns Go-compatible OverviewResponse JSON.
+    // 1. Default /ip returns OverviewResponse JSON.
     {
         const std::string raw = send_and_read_all(
             h.port(),

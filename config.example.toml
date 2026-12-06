@@ -19,7 +19,7 @@ log_format = "text"    # text | json
 worker_threads = 4
 
 [server]
-listen = ":8080"
+listen = "127.0.0.1:8080"
 
 # 鉴权 Token 列表（支持多 Token 无停机轮换；均使用常量时间全量比对）
 tokens = [
@@ -31,7 +31,7 @@ tokens = [
 # 为 false 时返回标准 RESTful 状态码（400/401/404/405/429）与 JSON 错误体
 stealth_mode = true
 
-# 是否启用旧版 Go 兼容路由 GET/HEAD /ip
+# 是否启用简洁路由 GET/HEAD /ip
 enable_legacy_route = true
 
 # 是否允许通过 URL Query ?token=... 传参（建议纯新客户端迁移至 Authorization: Bearer 后关闭）

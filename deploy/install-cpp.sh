@@ -13,7 +13,7 @@ SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 usage() {
     cat <<'EOF'
 用法:
-  sudo bash install-cpp.sh install --bin <path/to/ippeek> [--config <config.toml>] [--token <SECRET>] [--listen :8080] [--mode server|agent|hybrid]
+  sudo bash install-cpp.sh install --bin <path/to/ippeek> [--config <config.toml>] [--token <SECRET>] [--listen 127.0.0.1:8080] [--mode server|agent|hybrid]
   sudo bash install-cpp.sh reload
   sudo bash install-cpp.sh check
   sudo bash install-cpp.sh uninstall [--keep-config]
@@ -45,7 +45,7 @@ ensure_user() {
 
 cmd_install() {
     require_root
-    local src_bin="" src_cfg="" token="" listen=":8080" mode="server"
+    local src_bin="" src_cfg="" token="" listen="127.0.0.1:8080" mode="server"
 
     while [[ $# -gt 0 ]]; do
         case "$1" in

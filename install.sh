@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# ippeek v2 (C++20) Debian/Ubuntu 一键安装 / 更新 / 热重载 / 自检 / 卸载脚本
+# ippeek (C++20) Debian / Ubuntu 一键交互式安装 / 更新 / 重载 / 检查 / 卸载脚本
 # 兼容 Debian / Ubuntu / Armbian / Raspberry Pi OS 及非特权 Proxmox LXC 容器
 
 APP="ippeek"
@@ -21,9 +21,10 @@ CUSTOM_CONFIG=""
 FORCE_CONFIG="false"
 FORCE_UPDATE="false"
 KEEP_CONFIG="false"
+NON_INTERACTIVE="false"
 
 MODE="server"
-LISTEN=":8080"
+LISTEN="127.0.0.1:8080"
 TOKEN=""
 STEALTH_MODE="true"
 QUIET_DROPS="false"
@@ -48,23 +49,25 @@ die()  { printf '[ippeek] ERROR: %s\n' "$*" >&2; exit 1; }
 
 usage() {
 	cat <<'EOF'
-ippeek v2 (C++20) Debian / Ubuntu 一键管理脚本
+ippeek Debian / Ubuntu 一键管理脚本
 
 用法:
-  sudo bash install.sh install [选项]
-  sudo bash install.sh update  [选项]
-  sudo bash install.sh reload
-  sudo bash install.sh check
-  sudo bash install.sh uninstall [--keep-config]
+  sudo bash install.sh                  交互式菜单
+  sudo bash install.sh install [选项]   交互式安装（追加 -y 使用默认值静默安装）
+  sudo bash install.sh update  [选项]   一键更新（保留 config.toml）
+  sudo bash install.sh reload           无停机热重载配置（SIGHUP）
+  sudo bash install.sh check            查看运行状态、模式、监听地址与 Token
+  sudo bash install.sh uninstall        卸载（追加 --keep-config 保留配置）
 
 常用选项:
-  --token <SECRET[,OLD]>    鉴权 Token（逗号分隔支持多 Token 轮换；server/hybrid 未传时自动生成）
-  --listen <ADDR>           监听地址（默认 :8080）
+  -y, --yes                 非交互模式，直接使用默认值或命令行参数
   --mode <MODE>             运行模式: server | agent | hybrid（默认 server）
+  --listen <ADDR>           监听地址（默认 127.0.0.1:8080）
+  --token <SECRET[,OLD]>    鉴权 Token（留空自动生成，逗号分隔支持多 Token）
   --variant <VAR>           二进制变体: tls | notls | notls-upx（默认 tls）
-  --version <TAG>           指定发布标签（默认 latest，例如 cpp-v2.1.0）
+  --version <TAG>           指定发布标签（默认 latest）
   --config <FILE>           使用自定义 config.toml 配置文件
-  --force-config            install 时覆盖已有的 /etc/ippeek/config.toml
+  --force-config            覆盖已有的 /etc/ippeek/config.toml
   --no-stealth              关闭 444 隐身模式，返回标准 RESTful 错误码
   --quiet-drops             静默 444 丢弃日志
   --node-id <ID>            主动上报节点标识（agent/hybrid 模式）
@@ -75,14 +78,14 @@ ippeek v2 (C++20) Debian / Ubuntu 一键管理脚本
   --mirror <PREFIX>         GitHub 下载加速前缀（例如 https://ghfast.top/）
   --repo <OWNER/REPO>       自定义 GitHub 仓库（默认 x-5/ippeek）
   --local-bin <PATH>        使用本地二进制文件离线安装/更新
-  --force                   update 时即使 SHA256 相同也强制重新安装
+  --force                   update 时强制重新安装
   --keep-config             uninstall 时保留 /etc/ippeek 配置目录与用户
   -h, --help                显示帮助信息
 
-一键安装示例:
+示例:
   curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- install
-  curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- update
-  curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- uninstall
+  curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- install -y
+  curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- check
 EOF
 }
 
@@ -93,6 +96,146 @@ need_root() {
 need_systemd() {
 	command -v systemctl >/dev/null 2>&1 || die "未检测到 systemd (systemctl)。"
 	[ -d /run/systemd/system ] || die "当前环境未运行 systemd PID 1，无法管理 systemd 服务。"
+}
+
+can_prompt() {
+	[ "${NON_INTERACTIVE}" != "true" ] && [ -r /dev/tty ] && [ -w /dev/tty ]
+}
+
+prompt_read() {
+	local prompt="$1" default_val="${2:-}" ans=""
+	if [ -n "${default_val}" ]; then
+		printf '%s [%s]: ' "${prompt}" "${default_val}" > /dev/tty
+	else
+		printf '%s: ' "${prompt}" > /dev/tty
+	fi
+	IFS= read -r ans < /dev/tty || ans=""
+	if [ -z "${ans}" ]; then
+		printf '%s' "${default_val}"
+	else
+		printf '%s' "${ans}"
+	fi
+}
+
+split_listen_host_port() {
+	local addr="$1"
+	case "${addr}" in
+		\[*\]:*)
+			SPLIT_HOST="${addr#\[}"
+			SPLIT_HOST="${SPLIT_HOST%%\]:*}"
+			SPLIT_PORT="${addr##*\]:}"
+			;;
+		:*)
+			SPLIT_HOST="0.0.0.0"
+			SPLIT_PORT="${addr#:}"
+			;;
+		*:*)
+			SPLIT_HOST="${addr%:*}"
+			SPLIT_PORT="${addr##*:}"
+			;;
+		*)
+			SPLIT_HOST="${addr}"
+			SPLIT_PORT="8080"
+			;;
+	esac
+}
+
+join_host_port() {
+	local host="$1" port="$2"
+	case "${host}" in
+		\[*\]:*) printf '%s' "${host}" ;;
+		*:*)
+			# If host looks like an unbracketed IPv6 address (contains multiple colons)
+			if [ "${host#*:}" != "${host##*:}" ]; then
+				printf '[%s]:%s' "${host}" "${port}"
+			else
+				printf '%s' "${host}"
+			fi
+			;;
+		*)
+			printf '%s:%s' "${host}" "${port}"
+			;;
+	esac
+}
+
+interactive_configure() {
+	can_prompt || return 0
+	[ -z "${CUSTOM_CONFIG}" ] || return 0
+
+	if [ -f "${CONF_FILE}" ] && [ "${FORCE_CONFIG}" != "true" ]; then
+		local keep_ans
+		keep_ans="$(prompt_read "检测到已有配置 ${CONF_FILE}，是否保留现有配置？(Y/n)" "Y")"
+		case "${keep_ans}" in
+			[nN]|[nN][oO]) FORCE_CONFIG="true" ;;
+			*) return 0 ;;
+		esac
+	fi
+
+	printf '\n=== ippeek 交互式配置（直接回车使用默认值）===\n' > /dev/tty
+
+	# 1. 运行模式
+	local mode_ans
+	mode_ans="$(prompt_read "运行模式 (1: server / 2: agent / 3: hybrid)" "${MODE}")"
+	case "${mode_ans}" in
+		1|server) MODE="server" ;;
+		2|agent)  MODE="agent" ;;
+		3|hybrid) MODE="hybrid" ;;
+		*) die "无效的运行模式: ${mode_ans}" ;;
+	esac
+
+	# 2. 服务端监听与鉴权
+	if [ "${MODE}" != "agent" ]; then
+		split_listen_host_port "${LISTEN}"
+		local host_ans port_ans
+		host_ans="$(prompt_read "监听地址（推荐 127.0.0.1 仅本机，全局填 0.0.0.0）" "${SPLIT_HOST}")"
+		if [[ "${host_ans}" == *:* ]] && [[ "${host_ans}" != *:*:* || "${host_ans}" == \[*\]:* ]]; then
+			LISTEN="${host_ans}"
+		else
+			port_ans="$(prompt_read "监听端口" "${SPLIT_PORT}")"
+			LISTEN="$(join_host_port "${host_ans}" "${port_ans}")"
+		fi
+
+		local tok_prompt="鉴权 Token（多个用逗号分隔；回车自动生成随机密钥）"
+		local tok_ans
+		if [ -n "${TOKEN}" ]; then
+			tok_ans="$(prompt_read "鉴权 Token" "${TOKEN}")"
+			TOKEN="${tok_ans}"
+		else
+			tok_ans="$(prompt_read "${tok_prompt}" "")"
+			TOKEN="${tok_ans}"
+		fi
+
+		local stealth_def="Y" stealth_ans
+		[ "${STEALTH_MODE}" = "false" ] && stealth_def="N"
+		stealth_ans="$(prompt_read "启用 444 隐身断连模式？(Y/n)" "${stealth_def}")"
+		case "${stealth_ans}" in
+			[nN]|[nN][oO]) STEALTH_MODE="false" ;;
+			*)             STEALTH_MODE="true" ;;
+		esac
+	fi
+
+	# 3. 主动上报（仅 agent / hybrid 模式）
+	if [ "${MODE}" = "agent" ] || [ "${MODE}" = "hybrid" ]; then
+		NODE_ID="$(prompt_read "节点标识 node_id（留空使用主机名）" "${NODE_ID}")"
+		REPORT_URL="$(prompt_read "主动上报 Webhook URL（可留空稍后编辑 config.toml）" "${REPORT_URL}")"
+		if [ -n "${REPORT_URL}" ]; then
+			REPORT_TOKEN="$(prompt_read "上报 Bearer Token（留空跳过）" "${REPORT_TOKEN}")"
+			REPORT_HMAC_SECRET="$(prompt_read "上报 HMAC-SHA256 密钥（留空跳过）" "${REPORT_HMAC_SECRET}")"
+			REPORT_INTERVAL="$(prompt_read "上报巡检间隔" "${REPORT_INTERVAL}")"
+		fi
+	fi
+
+	# 4. 二进制变体
+	local var_def="${VARIANT:-tls}" var_ans
+	var_ans="$(prompt_read "二进制变体 (1: tls / 2: notls / 3: notls-upx)" "${var_def}")"
+	case "${var_ans}" in
+		1|tls)       VARIANT="tls" ;;
+		2|notls)     VARIANT="notls" ;;
+		3|notls-upx) VARIANT="notls-upx" ;;
+		*) die "无效的变体: ${var_ans}" ;;
+	esac
+
+	printf '\n' > /dev/tty
 }
 
 is_debian_family() {
@@ -143,12 +286,12 @@ detect_arch() {
 	local m
 	m="$(uname -m)"
 	case "${m}" in
-		x86_64|amd64)       echo "linux-amd64" ;;
-		aarch64|arm64)      echo "linux-arm64" ;;
+		x86_64|amd64)        echo "linux-amd64" ;;
+		aarch64|arm64)       echo "linux-arm64" ;;
 		armv7l|armv7*|armhf) echo "linux-armv7" ;;
-		riscv64)            echo "linux-riscv64" ;;
-		mipsel|mipsle)      echo "linux-mipsle-softfloat" ;;
-		mips)               echo "linux-mips-softfloat" ;;
+		riscv64)             echo "linux-riscv64" ;;
+		mipsel|mipsle)       echo "linux-mipsle-softfloat" ;;
+		mips)                echo "linux-mips-softfloat" ;;
 		*)
 			if command -v dpkg >/dev/null 2>&1; then
 				case "$(dpkg --print-architecture)" in
@@ -318,7 +461,7 @@ write_config() {
 	fi
 
 	{
-		printf '# ippeek v2 (C++20) 配置文件 — 修改后可执行 sudo bash install.sh reload 无停机热重载\n'
+		printf '# ippeek 配置文件 — 修改后可执行 sudo systemctl reload %s 无停机热重载\n' "${SERVICE_NAME}"
 		printf 'mode = "%s"\n' "$(toml_escape "${MODE}")"
 		if [ -n "${NODE_ID}" ]; then
 			printf 'node_id = "%s"\n' "$(toml_escape "${NODE_ID}")"
@@ -386,7 +529,7 @@ EOF
 write_unit() {
 	cat > "${UNIT}" <<EOF
 [Unit]
-Description=ippeek v2 (C++20) IP Query & Active Reporter Service
+Description=ippeek IP Query & Active Reporter Service
 After=network-online.target
 Wants=network-online.target
 
@@ -435,7 +578,7 @@ parse_toml_string() {
 	' "${file}"
 }
 
-parse_first_token() {
+parse_all_tokens() {
 	local file="$1"
 	awk '
 		BEGIN { cur=""; in_arr=0 }
@@ -452,19 +595,20 @@ parse_first_token() {
 		cur=="server" && /^[[:space:]]*tokens[[:space:]]*=/ {
 			line=$0
 			sub(/^[^=]*=/, "", line)
-			if (match(line, /"[^"]+"/)) {
-				print substr(line, RSTART+1, RLENGTH-2)
-				exit
-			}
 			if (index(line, "[") > 0 && index(line, "]") == 0) {
 				in_arr=1
+			}
+			while (match(line, /"[^"]+"/)) {
+				print substr(line, RSTART+1, RLENGTH-2)
+				line=substr(line, RSTART+RLENGTH)
 			}
 			next
 		}
 		in_arr==1 {
-			if (match($0, /"[^"]+"/)) {
-				print substr($0, RSTART+1, RLENGTH-2)
-				exit
+			line=$0
+			while (match(line, /"[^"]+"/)) {
+				print substr(line, RSTART+1, RLENGTH-2)
+				line=substr(line, RSTART+RLENGTH)
 			}
 			if (index($0, "]") > 0) {
 				in_arr=0
@@ -473,19 +617,9 @@ parse_first_token() {
 	' "${file}"
 }
 
-purge_legacy_v1() {
-	if [ -f /etc/systemd/system/ippeek.service ] || systemctl is-active --quiet ippeek.service 2>/dev/null || systemctl is-enabled --quiet ippeek.service 2>/dev/null; then
-		info "检测到旧版 ippeek.service，正在停止并删除..."
-		systemctl disable --now ippeek.service 2>/dev/null || true
-		rm -f /etc/systemd/system/ippeek.service
-	fi
-	rm -f "${CONF_DIR}/ippeek.env" "${CONF_DIR}"/ippeek.env*.bak
-}
-
 self_check() {
 	if ! systemctl is-active --quiet "${SERVICE_NAME}"; then
-		journalctl -u "${SERVICE_NAME}" -n 20 --no-pager 2>/dev/null || true
-		die "服务 ${SERVICE_NAME} 未处于运行状态，请检查上方日志。"
+		die "服务 ${SERVICE_NAME} 未处于运行状态（可使用 journalctl -u ${SERVICE_NAME} -n 20 排查）。"
 	fi
 	ok "systemd 服务运行中 (${SERVICE_NAME})"
 
@@ -495,7 +629,7 @@ self_check() {
 	cfg_mode="$(parse_toml_string "${CONF_FILE}" "" "mode")"
 	cfg_mode="${cfg_mode:-server}"
 	if [ "${cfg_mode}" = "agent" ]; then
-		ok "当前为 agent 纯主动上报模式（零入站监听端口），跳过 HTTP 回环检测。"
+		ok "当前为 agent 纯主动上报模式（无入站监听端口），跳过 HTTP 回环检测。"
 		return 0
 	fi
 
@@ -503,8 +637,8 @@ self_check() {
 
 	cfg_listen="$(parse_toml_string "${CONF_FILE}" "server" "listen")"
 	cfg_stealth="$(parse_toml_string "${CONF_FILE}" "server" "stealth_mode")"
-	first_tok="$(parse_first_token "${CONF_FILE}")"
-	url="$(loopback_url "${cfg_listen:-:8080}")"
+	first_tok="$(parse_all_tokens "${CONF_FILE}" | head -n 1)"
+	url="$(loopback_url "${cfg_listen:-127.0.0.1:8080}")"
 
 	[ -n "${first_tok}" ] || { warn "未在 ${CONF_FILE} 中解析到 token，跳过鉴权回环自检。"; return 0; }
 	escaped="${first_tok//\\/\\\\}"
@@ -517,8 +651,7 @@ self_check() {
 		sleep 0.5
 	done
 	if [ "${resp}" != "127.0.0.1" ]; then
-		journalctl -u "${SERVICE_NAME}" -n 20 --no-pager 2>/dev/null || true
-		die "服务未正确响应 ${url}/api/v1/ip/v4（请检查上方日志）"
+		die "服务未正确响应 ${url}/api/v1/ip/v4（可使用 journalctl -u ${SERVICE_NAME} -n 20 排查）。"
 	fi
 	ok "API 鉴权自检通过 (${url}/api/v1/ip/v4 -> 127.0.0.1)"
 
@@ -537,6 +670,8 @@ cmd_install() {
 	need_systemd
 	ensure_debian_deps
 
+	interactive_configure
+
 	case "${MODE}" in
 		server|agent|hybrid) ;;
 		*) die "不支持的 --mode: ${MODE}（可选: server, agent, hybrid）" ;;
@@ -551,8 +686,6 @@ cmd_install() {
 	else
 		tag="local"
 	fi
-
-	purge_legacy_v1
 
 	if [ -z "${TOKEN}" ] && [ -z "${CUSTOM_CONFIG}" ] && [ "${MODE}" != "agent" ]; then
 		if [ ! -f "${CONF_FILE}" ] || [ "${FORCE_CONFIG}" = "true" ]; then
@@ -571,18 +704,18 @@ cmd_install() {
 	systemctl restart "${SERVICE_NAME}"
 	self_check
 
-	local active_mode active_listen
+	local active_mode active_listen active_tokens
 	active_mode="$(parse_toml_string "${CONF_FILE}" "" "mode")"
 	active_listen="$(parse_toml_string "${CONF_FILE}" "server" "listen")"
+	active_tokens="$(parse_all_tokens "${CONF_FILE}" | awk 'NR>1{printf ", "} {printf "%s", $0}')"
 
-	ok "ippeek v2 (${tag}, ${variant}, ${arch}) 部署完成！"
+	ok "ippeek (${tag}, ${variant}, ${arch}) 部署完成！"
+	printf '  运行模式: %s\n' "${active_mode:-${MODE}}"
 	printf '  配置文件: %s\n' "${CONF_FILE}"
-	if [ "${gen_tok}" = "true" ]; then
-		printf '  随机密钥: %s\n' "${TOKEN}"
-	fi
 	if [ "${active_mode:-${MODE}}" != "agent" ]; then
-		printf '  实际监听: %s\n' "${active_listen:-${LISTEN}}"
-		printf '  测试命令: curl -H "Authorization: Bearer <TOKEN>" "%s/api/v1/ip"\n' "$(loopback_url "${active_listen:-${LISTEN}}")"
+		printf '  监听地址: %s\n' "${active_listen:-${LISTEN}}"
+		printf '  鉴权密钥: %s\n' "${active_tokens:-${TOKEN}}"
+		printf '  测试命令: curl -H "Authorization: Bearer %s" "%s/api/v1/ip"\n' "$(parse_all_tokens "${CONF_FILE}" | head -n 1)" "$(loopback_url "${active_listen:-${LISTEN}}")"
 	fi
 	printf '  热重载  : sudo systemctl reload %s\n' "${SERVICE_NAME}"
 }
@@ -593,8 +726,6 @@ cmd_update() {
 	ensure_debian_deps
 
 	[ -x "${BIN}" ] || [ -f "${CONF_FILE}" ] || die "未检测到已安装的 ippeek，请先执行 install。"
-
-	purge_legacy_v1
 
 	local arch meta_repo meta_var meta_ver variant tag current_sha="" remote_sha=""
 	arch="$(detect_arch)"
@@ -618,14 +749,7 @@ cmd_update() {
 			rm -rf "${TMP_DIR}"
 			TMP_DIR=""
 			if [ -n "${remote_sha}" ] && [ "${current_sha}" = "${remote_sha}" ]; then
-				if grep -q "EnvironmentFile" "${UNIT}" 2>/dev/null; then
-					write_unit
-					systemctl restart "${SERVICE_NAME}"
-					self_check
-					ok "当前已是最新版本，已移除旧版 EnvironmentFile 并重启服务。"
-				else
-					ok "当前已是最新版本 (${tag}, ${variant}, $("${BIN}" -version 2>/dev/null || echo unknown))，无需更新。"
-				fi
+				ok "当前已是最新版本 (${tag}, ${variant}, $("${BIN}" -version 2>/dev/null || echo unknown))，无需更新。"
 				return 0
 			fi
 		fi
@@ -655,23 +779,29 @@ cmd_reload() {
 cmd_check() {
 	need_systemd
 	if [ -x "${BIN}" ]; then
-		local cur_sha=""
-		if command -v sha256sum >/dev/null 2>&1; then
-			cur_sha=", sha256=$(sha256sum "${BIN}" | awk '{print substr($1,1,12)}')"
-		fi
-		ok "二进制  : ${BIN} ($(du -h "${BIN}" | awk '{print $1}'), $("${BIN}" -version 2>/dev/null || echo unknown)${cur_sha})"
+		ok "版本    : $("${BIN}" -version 2>/dev/null || echo unknown) (${BIN})"
 	else
 		die "未找到二进制文件: ${BIN}"
 	fi
-	if [ -r "${META_FILE}" ]; then
-		info "安装信息: repo=$(read_kv "${META_FILE}" REPO) version=$(read_kv "${META_FILE}" VERSION) variant=$(read_kv "${META_FILE}" VARIANT) arch=$(read_kv "${META_FILE}" ARCH)"
-	fi
 	info "服务状态: active=$(systemctl is-active "${SERVICE_NAME}" 2>/dev/null || true) enabled=$(systemctl is-enabled "${SERVICE_NAME}" 2>/dev/null || true)"
-	if command -v ss >/dev/null 2>&1; then
-		ss -tlnp 2>/dev/null | grep -E "State|${APP}" || true
+
+	if [ -r "${CONF_FILE}" ]; then
+		local cfg_mode cfg_listen cfg_tokens
+		cfg_mode="$(parse_toml_string "${CONF_FILE}" "" "mode")"
+		cfg_mode="${cfg_mode:-server}"
+		info "运行模式: ${cfg_mode}"
+		if [ "${cfg_mode}" != "agent" ]; then
+			cfg_listen="$(parse_toml_string "${CONF_FILE}" "server" "listen")"
+			cfg_tokens="$(parse_all_tokens "${CONF_FILE}" | awk 'NR>1{printf ", "} {printf "%s", $0}')"
+			info "监听地址: ${cfg_listen:-127.0.0.1:8080}"
+			info "鉴权Token: ${cfg_tokens:-<未配置>}"
+		fi
+		info "配置文件: ${CONF_FILE}"
+	else
+		info "配置文件: ${CONF_FILE}（使用 sudo 运行可查看监听地址与 Token）"
 	fi
+
 	self_check
-	journalctl -u "${SERVICE_NAME}" -n 10 --no-pager 2>/dev/null || true
 }
 
 cmd_uninstall() {
@@ -691,8 +821,31 @@ cmd_uninstall() {
 }
 
 cmd="${1:-}"
-[ -n "${cmd}" ] || { usage; exit 1; }
-shift
+if [ -z "${cmd}" ]; then
+	if can_prompt; then
+		printf '=== ippeek 管理菜单 ===\n' > /dev/tty
+		printf '  1) 安装 (install)\n' > /dev/tty
+		printf '  2) 更新 (update)\n' > /dev/tty
+		printf '  3) 检查状态 (check)\n' > /dev/tty
+		printf '  4) 热重载配置 (reload)\n' > /dev/tty
+		printf '  5) 卸载 (uninstall)\n' > /dev/tty
+		menu_choice="$(prompt_read "请选择操作" "1")"
+		case "${menu_choice}" in
+			1|install)   cmd="install" ;;
+			2|update)    cmd="update" ;;
+			3|check)     cmd="check" ;;
+			4|reload)    cmd="reload" ;;
+			5|uninstall) cmd="uninstall" ;;
+			*) die "无效选项: ${menu_choice}" ;;
+		esac
+	else
+		usage
+		exit 1
+	fi
+else
+	shift
+fi
+
 case "${cmd}" in
 	-h|--help|help) usage; exit 0 ;;
 	install|update|reload|check|status|uninstall) ;;
@@ -701,6 +854,7 @@ esac
 
 while [ $# -gt 0 ]; do
 	case "$1" in
+		-y|--yes)          NON_INTERACTIVE="true"; shift ;;
 		--token)           [ $# -ge 2 ] || die "$1 需要参数"; TOKEN="$2"; shift 2 ;;
 		--listen)          [ $# -ge 2 ] || die "$1 需要参数"; LISTEN="$2"; shift 2 ;;
 		--mode)            [ $# -ge 2 ] || die "$1 需要参数"; MODE="$2"; shift 2 ;;

@@ -1,16 +1,14 @@
-# ippeek v2（C++20 重写版）
+# ippeek
 
 [English](README.md) | **简体中文**
 
-`ippeek v2` 是基于现代 **C++20** 完全重新架构与实现的超轻量 IP 查询服务端与**主动上报（Active Reporter）**引擎。在零重型第三方依赖的前提下，单一代码库即可覆盖云主机、家庭旁路由、Proxmox LXC 容器与资源受限 Linux 设备。
-
-> 说明：`main` 分支现已专一维护纯 C++20 v2 代码库；原 Go v1 实现已通过标签 `archive/go-v1`（及早期 `archive/go-tiny`）封存保留。
+`ippeek` 是基于现代 **C++20** 实现的超轻量 IP 查询服务端与**主动上报（Active Reporter）**引擎。在零重型第三方依赖的前提下，单一代码库即可覆盖云主机、家庭旁路由、Proxmox LXC 容器与资源受限 Linux 设备。
 
 ---
 
 ## 核心特性
 
-- **单一零重型依赖架构**：不再需要维护 Go 版的 `std`/`tiny` 双实现分裂；JSON、TOML、HTTP/1.1 Server & Client、可绑网卡非阻塞 UDP DNS、FIPS 180-4 SHA-256 / RFC 2104 HMAC-SHA256 全部零依赖原生实现。
+- **单一零重型依赖架构**：JSON、TOML、HTTP/1.1 Server & Client、可绑网卡非阻塞 UDP DNS、FIPS 180-4 SHA-256 / RFC 2104 HMAC-SHA256 全部零依赖原生实现。
   - **无 TLS 极简构建（`MinSizeRel` + `IPPEEK_ENABLE_TLS=OFF`）**：仅依赖系统 `libc`/`libstdc++`，未经 UPX 压缩的完整可执行文件体积仅 **447 KB**（Alpine 全静态 UPX 版仅 **389 KB**）。
   - **OpenSSL TLS 构建（`IPPEEK_ENABLE_TLS=ON`，默认自动检测）**：支持原生 HTTPS 外部探测与 HTTPS 主动上报（严格 `SSL_VERIFY_PEER` + SNI + Hostname 校验）。
 - **Linux 原生异步引擎**：
@@ -21,7 +19,7 @@
   - 跨网卡全局多维选优，杜绝低价值链路本地地址压过其他网卡有效单播地址的倒挂问题。
   - 指定网卡外部探测时，对 **TCP 连接与 UDP DNS 查询** 同时施加 `SO_BINDTODEVICE` + `bind(local_ip)`；若缺少 `CAP_NET_RAW` 且网卡无可用本地 IP，立即返回 `no_routable_address` 短路中止，绝不泄漏至默认路由。
   - 探测引擎内置 Singleflight 并发合并、LRU + TTL 缓存、Netlink 变更主动失效以及源健康退避排序。
-- **全新 `/api/v1/*` RESTful API + 兼容 `/ip` 路由**：
+- **RESTful `/api/v1/*` API + 快捷 `/ip` 路由**：
   - 三通道多 Token 常量时间鉴权：`Authorization: Bearer`、`X-API-Key` 与可选 Query `?token=`。
   - 双安全响应模式：默认开启 `stealth_mode = true`（不合规请求全路径 **444 静默 0 字节断连**），可切换为标准 RESTful 错误响应模式。
   - 受信任反代 CIDR 白名单（`trusted_proxies`）、双层并发连接限流、应用层单 IP QPS 令牌桶限流与 `refresh=1` 冷却防击穿。
@@ -69,7 +67,7 @@ make test-all
 ### 1. Server 模式（被动查询服务）
 
 ```bash
-./build-release/ippeek -listen :8080 -token "NEW_SECRET,OLD_SECRET"
+./build-release/ippeek -listen 127.0.0.1:8080 -token "NEW_SECRET,OLD_SECRET"
 ```
 
 ### 2. Agent 模式（零入站端口纯主动上报）
@@ -108,7 +106,7 @@ kill -HUP <pid>
 | `/api/v1/status` | `GET`, `HEAD` | JSON | 运行模式、运行时长、探测缓存指标/各源健康度、各上报目标状态快照 |
 | `/api/v1/health` | `GET`, `HEAD` | JSON | 存活探针（默认需鉴权；设 `server.public_health = true` 可免密访问） |
 | `/api/v1/report/trigger` | `POST` | JSON | 手动立即触发一次主动上报（可选 `?target=<name>`；`server` 模式返回 `409`） |
-| `/ip` | `GET`, `HEAD` | 兼容 Go 原版 | 100% 兼容旧版 `/ip` 协议并支持新增 Header 鉴权（可用 `enable_legacy_route = false` 关闭） |
+| `/ip` | `GET`, `HEAD` | 简洁兼容协议 | 简洁 `/ip` 路由并支持 Header 鉴权（可用 `enable_legacy_route = false` 关闭） |
 
 调用示例：
 
@@ -158,24 +156,24 @@ assert hmac.compare_digest(headers["X-IPPeek-Signature"], expected)
 
 ## 部署
 
-### Debian / Ubuntu 一键安装、更新与卸载（推荐，兼容非特权 Proxmox LXC）
+### Debian / Ubuntu 一键交互式安装、更新与卸载（推荐，兼容非特权 Proxmox LXC）
 
-自动识别架构（`amd64`/`arm64`/`armv7`/`riscv64`）、补齐 `curl`/`ca-certificates` 依赖、从 GitHub Releases 下载全静态二进制并校验 SHA256、配置 systemd 服务及安装后回环自检：
+自动识别架构（`amd64`/`arm64`/`armv7`/`riscv64`）、补齐 `curl`/`ca-certificates` 依赖、下载全静态二进制并校验 SHA256；交互式引导配置运行模式、监听地址（默认 `127.0.0.1:8080`）、Token（默认自动生成）与变体（默认 `tls`），直接回车即可全部采用默认值：
 
 ```bash
-# 一键安装（默认安装 tls 全静态版；未指定 --token 时自动生成随机密钥）
+# 交互式安装（直接回车使用默认值；加 -y 可静默使用默认值安装）
 curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- install
 
-# 自定义端口、多 Token 轮换或指定极简 UPX 变体
+# 非交互式自定义安装
 curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | \
-  sudo bash -s -- install --listen :8080 --token "NEW_SECRET,OLD_SECRET" --variant tls
+  sudo bash -s -- install -y --listen 127.0.0.1:8080 --token "NEW_SECRET,OLD_SECRET" --variant tls
 
 # 一键更新（自动比对远程 checksums.txt SHA256，保留 /etc/ippeek/config.toml 配置）
 curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- update
 
-# 无停机热重载 / 状态与回环自检
-curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- reload
+# 查看模式 / 监听地址 / Token 与回环自检，以及热重载
 curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- check
+curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- reload
 
 # 一键彻底卸载（追加 --keep-config 可保留 /etc/ippeek 配置与系统用户）
 curl -fsSL https://raw.githubusercontent.com/x-5/ippeek/main/install.sh | sudo bash -s -- uninstall
