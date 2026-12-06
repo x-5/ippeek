@@ -7,7 +7,6 @@ Wants=network-online.target
 Type=simple
 User=ippeek
 Group=ippeek
-EnvironmentFile=-/etc/ippeek/ippeek.env
 ExecStart=/usr/local/bin/ippeek -config /etc/ippeek/config.toml
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure

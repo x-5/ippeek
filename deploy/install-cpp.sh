@@ -7,7 +7,6 @@ set -euo pipefail
 BIN_PATH="/usr/local/bin/ippeek"
 CONF_DIR="/etc/ippeek"
 CONF_FILE="${CONF_DIR}/config.toml"
-ENV_FILE="${CONF_DIR}/ippeek.env"
 SERVICE_NAME="ippeek-cpp"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 

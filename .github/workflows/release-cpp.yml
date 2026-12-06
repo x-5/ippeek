@@ -152,6 +152,7 @@ jobs:
             VERSION_STR="ci-$(git rev-parse --short=7 HEAD)-cpp"
           fi
 
+          docker pull --platform "${PLATFORM}" alpine:3.20
           CID="$(docker create \
             --platform "${PLATFORM}" \
             -e TAG="${VERSION_STR}" \

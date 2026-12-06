@@ -9,7 +9,6 @@ SERVICE_NAME="ippeek-cpp"
 BIN="/usr/local/bin/ippeek"
 CONF_DIR="/etc/ippeek"
 CONF_FILE="${CONF_DIR}/config.toml"
-ENV_FILE="${CONF_DIR}/ippeek.env"
 META_FILE="${CONF_DIR}/install.meta"
 UNIT="/etc/systemd/system/${SERVICE_NAME}.service"
 
@@ -24,14 +23,10 @@ FORCE_UPDATE="false"
 KEEP_CONFIG="false"
 
 MODE="server"
-MODE_SET="false"
 LISTEN=":8080"
-LISTEN_SET="false"
 TOKEN=""
-TOKEN_SET="false"
 STEALTH_MODE="true"
 QUIET_DROPS="false"
-QUIET_DROPS_SET="false"
 NODE_ID=""
 REPORT_URL=""
 REPORT_TOKEN=""
@@ -399,7 +394,6 @@ Wants=network-online.target
 Type=simple
 User=${APP}
 Group=${APP}
-EnvironmentFile=-${ENV_FILE}
 ExecStart=${BIN} -config ${CONF_FILE}
 ExecReload=/bin/kill -HUP \$MAINPID
 Restart=on-failure
@@ -479,89 +473,13 @@ parse_first_token() {
 	' "${file}"
 }
 
-read_env_val() {
-	local file="$1" key="$2" v=""
-	v="$(read_kv "${file}" "${key}")"
-	v="${v%$'\r'}"
-	case "${v}" in
-		\"*\") v="${v#\"}"; v="${v%\"}" ;;
-		\'*\') v="${v#\'}"; v="${v%\'}" ;;
-	esac
-	printf '%s' "${v}"
-}
-
-first_csv_item() {
-	printf '%s\n' "$1" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | awk 'NF{print;exit}'
-}
-
-stop_legacy_v1_service() {
+purge_legacy_v1() {
 	if [ -f /etc/systemd/system/ippeek.service ] || systemctl is-active --quiet ippeek.service 2>/dev/null || systemctl is-enabled --quiet ippeek.service 2>/dev/null; then
-		info "检测到旧版 Go 服务 ippeek.service，正在停止并禁用以避免端口冲突..."
+		info "检测到旧版 ippeek.service，正在停止并删除..."
 		systemctl disable --now ippeek.service 2>/dev/null || true
+		rm -f /etc/systemd/system/ippeek.service
 	fi
-}
-
-handle_legacy_env_file() {
-	[ -f "${ENV_FILE}" ] || return 0
-
-	if [ ! -f "${CONF_FILE}" ]; then
-		local env_listen env_token env_quiet
-		env_listen="$(read_env_val "${ENV_FILE}" IPPEEK_LISTEN)"
-		env_token="$(read_env_val "${ENV_FILE}" IPPEEK_TOKEN)"
-		env_quiet="$(read_env_val "${ENV_FILE}" IPPEEK_QUIET_DROPS)"
-
-		if [ "${LISTEN_SET}" != "true" ] && [ -n "${env_listen}" ]; then
-			LISTEN="${env_listen}"
-		fi
-		if [ "${TOKEN_SET}" != "true" ] && [ -z "${CUSTOM_CONFIG}" ] && [ -n "${env_token}" ]; then
-			TOKEN="${env_token}"
-		fi
-		if [ "${QUIET_DROPS_SET}" != "true" ] && [ "${env_quiet}" = "true" ]; then
-			QUIET_DROPS="true"
-		fi
-		mv -f "${ENV_FILE}" "${ENV_FILE}.v1.bak"
-		info "已将旧版 ${ENV_FILE} 配置迁移至 ${CONF_FILE}，原文件已备份为 ${ENV_FILE}.v1.bak"
-	elif [ "${FORCE_CONFIG}" = "true" ] || [ -n "${CUSTOM_CONFIG}" ] || [ "${LISTEN_SET}" = "true" ] || [ "${TOKEN_SET}" = "true" ] || [ "${MODE_SET}" = "true" ]; then
-		mv -f "${ENV_FILE}" "${ENV_FILE}.v1.bak"
-		info "已将旧版 ${ENV_FILE} 备份为 ${ENV_FILE}.v1.bak，避免环境变量覆盖本次配置。"
-	else
-		warn "检测到旧版 ${ENV_FILE} 存在，其中 IPPEEK_* 环境变量优先级高于 ${CONF_FILE}！"
-		warn "如需完全改用 ${CONF_FILE}，请执行: sudo mv ${ENV_FILE} ${ENV_FILE}.v1.bak && sudo systemctl restart ${SERVICE_NAME}"
-	fi
-}
-
-resolve_effective_runtime() {
-	EFF_MODE="server"
-	EFF_LISTEN=":8080"
-	EFF_STEALTH="true"
-	EFF_TOKEN=""
-	EFF_ENV_OVERRIDE="false"
-
-	if [ -r "${CONF_FILE}" ]; then
-		local v
-		v="$(parse_toml_string "${CONF_FILE}" "" "mode")"
-		if [ -n "${v}" ]; then EFF_MODE="${v}"; fi
-		v="$(parse_toml_string "${CONF_FILE}" "server" "listen")"
-		if [ -n "${v}" ]; then EFF_LISTEN="${v}"; fi
-		v="$(parse_toml_string "${CONF_FILE}" "server" "stealth_mode")"
-		if [ -n "${v}" ]; then EFF_STEALTH="${v}"; fi
-		EFF_TOKEN="$(parse_first_token "${CONF_FILE}")"
-	fi
-
-	if [ -r "${ENV_FILE}" ]; then
-		local ev
-		ev="$(read_env_val "${ENV_FILE}" IPPEEK_MODE)"
-		if [ -n "${ev}" ]; then EFF_MODE="${ev}"; EFF_ENV_OVERRIDE="true"; fi
-		ev="$(read_env_val "${ENV_FILE}" IPPEEK_LISTEN)"
-		if [ -n "${ev}" ]; then EFF_LISTEN="${ev}"; EFF_ENV_OVERRIDE="true"; fi
-		ev="$(read_env_val "${ENV_FILE}" IPPEEK_STEALTH_MODE)"
-		if [ -n "${ev}" ]; then EFF_STEALTH="${ev}"; EFF_ENV_OVERRIDE="true"; fi
-		ev="$(read_env_val "${ENV_FILE}" IPPEEK_TOKEN)"
-		if [ -n "${ev}" ]; then
-			EFF_TOKEN="$(first_csv_item "${ev}")"
-			EFF_ENV_OVERRIDE="true"
-		fi
-	fi
+	rm -f "${CONF_DIR}/ippeek.env" "${CONF_DIR}"/ippeek.env*.bak
 }
 
 self_check() {
@@ -571,28 +489,25 @@ self_check() {
 	fi
 	ok "systemd 服务运行中 (${SERVICE_NAME})"
 
-	if [ ! -r "${CONF_FILE}" ] && [ ! -r "${ENV_FILE}" ]; then
-		info "使用 sudo 运行可执行回环接口自检。"
-		return 0
-	fi
+	[ -r "${CONF_FILE}" ] || { info "使用 sudo 运行可执行回环接口自检。"; return 0; }
 
-	resolve_effective_runtime
-	if [ "${EFF_ENV_OVERRIDE}" = "true" ]; then
-		warn "当前生效配置受 ${ENV_FILE} 环境变量覆盖（实际监听: ${EFF_LISTEN}）。"
-	fi
-
-	if [ "${EFF_MODE}" = "agent" ]; then
+	local cfg_mode cfg_listen cfg_stealth first_tok url escaped resp="" rc=0 i
+	cfg_mode="$(parse_toml_string "${CONF_FILE}" "" "mode")"
+	cfg_mode="${cfg_mode:-server}"
+	if [ "${cfg_mode}" = "agent" ]; then
 		ok "当前为 agent 纯主动上报模式（零入站监听端口），跳过 HTTP 回环检测。"
 		return 0
 	fi
 
 	command -v curl >/dev/null 2>&1 || { info "未安装 curl，跳过 HTTP 回环自检。"; return 0; }
 
-	local url escaped resp="" rc=0 i
-	url="$(loopback_url "${EFF_LISTEN}")"
+	cfg_listen="$(parse_toml_string "${CONF_FILE}" "server" "listen")"
+	cfg_stealth="$(parse_toml_string "${CONF_FILE}" "server" "stealth_mode")"
+	first_tok="$(parse_first_token "${CONF_FILE}")"
+	url="$(loopback_url "${cfg_listen:-:8080}")"
 
-	[ -n "${EFF_TOKEN}" ] || { warn "未解析到鉴权 token，跳过回环自检。"; return 0; }
-	escaped="${EFF_TOKEN//\\/\\\\}"
+	[ -n "${first_tok}" ] || { warn "未在 ${CONF_FILE} 中解析到 token，跳过鉴权回环自检。"; return 0; }
+	escaped="${first_tok//\\/\\\\}"
 	escaped="${escaped//\"/\\\"}"
 
 	for i in 1 2 3 4 5 6 7 8; do
@@ -607,7 +522,7 @@ self_check() {
 	fi
 	ok "API 鉴权自检通过 (${url}/api/v1/ip/v4 -> 127.0.0.1)"
 
-	if [ "${EFF_STEALTH}" != "false" ]; then
+	if [ "${cfg_stealth:-true}" != "false" ]; then
 		curl -sSg --max-time 2 "${url}/" >/dev/null 2>&1 || rc=$?
 		if [ "${rc}" -eq 52 ]; then
 			ok "444 隐身断连自检通过 (GET / -> 0 字节断连, exit 52)"
@@ -637,8 +552,7 @@ cmd_install() {
 		tag="local"
 	fi
 
-	stop_legacy_v1_service
-	handle_legacy_env_file
+	purge_legacy_v1
 
 	if [ -z "${TOKEN}" ] && [ -z "${CUSTOM_CONFIG}" ] && [ "${MODE}" != "agent" ]; then
 		if [ ! -f "${CONF_FILE}" ] || [ "${FORCE_CONFIG}" = "true" ]; then
@@ -657,17 +571,18 @@ cmd_install() {
 	systemctl restart "${SERVICE_NAME}"
 	self_check
 
+	local active_mode active_listen
+	active_mode="$(parse_toml_string "${CONF_FILE}" "" "mode")"
+	active_listen="$(parse_toml_string "${CONF_FILE}" "server" "listen")"
+
 	ok "ippeek v2 (${tag}, ${variant}, ${arch}) 部署完成！"
 	printf '  配置文件: %s\n' "${CONF_FILE}"
-	if [ "${EFF_ENV_OVERRIDE:-false}" = "true" ]; then
-		printf '  环境覆盖: %s（优先级高于 config.toml）\n' "${ENV_FILE}"
-	fi
 	if [ "${gen_tok}" = "true" ]; then
 		printf '  随机密钥: %s\n' "${TOKEN}"
 	fi
-	if [ "${EFF_MODE:-${MODE}}" != "agent" ]; then
-		printf '  实际监听: %s\n' "${EFF_LISTEN:-${LISTEN}}"
-		printf '  测试命令: curl -H "Authorization: Bearer <TOKEN>" "%s/api/v1/ip"\n' "$(loopback_url "${EFF_LISTEN:-${LISTEN}}")"
+	if [ "${active_mode:-${MODE}}" != "agent" ]; then
+		printf '  实际监听: %s\n' "${active_listen:-${LISTEN}}"
+		printf '  测试命令: curl -H "Authorization: Bearer <TOKEN>" "%s/api/v1/ip"\n' "$(loopback_url "${active_listen:-${LISTEN}}")"
 	fi
 	printf '  热重载  : sudo systemctl reload %s\n' "${SERVICE_NAME}"
 }
@@ -678,6 +593,8 @@ cmd_update() {
 	ensure_debian_deps
 
 	[ -x "${BIN}" ] || [ -f "${CONF_FILE}" ] || die "未检测到已安装的 ippeek，请先执行 install。"
+
+	purge_legacy_v1
 
 	local arch meta_repo meta_var meta_ver variant tag current_sha="" remote_sha=""
 	arch="$(detect_arch)"
@@ -701,7 +618,14 @@ cmd_update() {
 			rm -rf "${TMP_DIR}"
 			TMP_DIR=""
 			if [ -n "${remote_sha}" ] && [ "${current_sha}" = "${remote_sha}" ]; then
-				ok "当前已是最新版本 (${tag}, ${variant}, $("${BIN}" -version 2>/dev/null || echo unknown))，无需更新。"
+				if grep -q "EnvironmentFile" "${UNIT}" 2>/dev/null; then
+					write_unit
+					systemctl restart "${SERVICE_NAME}"
+					self_check
+					ok "当前已是最新版本，已移除旧版 EnvironmentFile 并重启服务。"
+				else
+					ok "当前已是最新版本 (${tag}, ${variant}, $("${BIN}" -version 2>/dev/null || echo unknown))，无需更新。"
+				fi
 				return 0
 			fi
 		fi
@@ -777,15 +701,15 @@ esac
 
 while [ $# -gt 0 ]; do
 	case "$1" in
-		--token)           [ $# -ge 2 ] || die "$1 需要参数"; TOKEN="$2"; TOKEN_SET="true"; shift 2 ;;
-		--listen)          [ $# -ge 2 ] || die "$1 需要参数"; LISTEN="$2"; LISTEN_SET="true"; shift 2 ;;
-		--mode)            [ $# -ge 2 ] || die "$1 需要参数"; MODE="$2"; MODE_SET="true"; shift 2 ;;
+		--token)           [ $# -ge 2 ] || die "$1 需要参数"; TOKEN="$2"; shift 2 ;;
+		--listen)          [ $# -ge 2 ] || die "$1 需要参数"; LISTEN="$2"; shift 2 ;;
+		--mode)            [ $# -ge 2 ] || die "$1 需要参数"; MODE="$2"; shift 2 ;;
 		--variant)         [ $# -ge 2 ] || die "$1 需要参数"; VARIANT="$2"; shift 2 ;;
 		--version)         [ $# -ge 2 ] || die "$1 需要参数"; VERSION="$2"; shift 2 ;;
 		--config)          [ $# -ge 2 ] || die "$1 需要参数"; CUSTOM_CONFIG="$2"; shift 2 ;;
 		--force-config)    FORCE_CONFIG="true"; shift ;;
 		--no-stealth)      STEALTH_MODE="false"; shift ;;
-		--quiet-drops)     QUIET_DROPS="true"; QUIET_DROPS_SET="true"; shift ;;
+		--quiet-drops)     QUIET_DROPS="true"; shift ;;
 		--node-id)         [ $# -ge 2 ] || die "$1 需要参数"; NODE_ID="$2"; shift 2 ;;
 		--report-url)      [ $# -ge 2 ] || die "$1 需要参数"; REPORT_URL="$2"; shift 2 ;;
 		--report-token)    [ $# -ge 2 ] || die "$1 需要参数"; REPORT_TOKEN="$2"; shift 2 ;;

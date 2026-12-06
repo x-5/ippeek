@@ -4,7 +4,29 @@ on:
   push:
     branches:
       - "main"
+    paths:
+      - "src/**"
+      - "include/**"
+      - "tests/**"
+      - "CMakeLists.txt"
+      - "cmake/**"
+      - "Makefile"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "scripts/**"
+      - "config.example.toml"
   pull_request:
+    paths:
+      - "src/**"
+      - "include/**"
+      - "tests/**"
+      - "CMakeLists.txt"
+      - "cmake/**"
+      - "Makefile"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "scripts/**"
+      - "config.example.toml"
   workflow_dispatch:
 
 permissions:
@@ -156,11 +178,13 @@ jobs:
           set -euo pipefail
           VER="ci-${GITHUB_SHA::7}-cpp"
           docker build \
+            --platform linux/amd64 \
+            --pull \
             --build-arg ENABLE_TLS="${{ matrix.enable_tls }}" \
             --build-arg VERSION="${VER}" \
             -t "ippeek-cpp:${{ matrix.name }}" \
             .
-          docker run --rm "ippeek-cpp:${{ matrix.name }}" -version
+          docker run --rm --platform linux/amd64 "ippeek-cpp:${{ matrix.name }}" -version
 
   static-release-check:
     name: Static Alpine Release Smoke (amd64)
@@ -174,7 +198,9 @@ jobs:
           set -euo pipefail
           mkdir -p static-out
           VER="ci-${GITHUB_SHA::7}-cpp"
+          docker pull --platform linux/amd64 alpine:3.20
           CID="$(docker create \
+            --platform linux/amd64 \
             -e VER="${VER}" \
             alpine:3.20 sh -c '
               set -euo pipefail
@@ -196,6 +222,7 @@ jobs:
                 cp "/tmp/b-${label}/ippeek" "/out/ippeek-cpp-${label}-linux-amd64"
                 chmod 0755 "/out/ippeek-cpp-${label}-linux-amd64"
                 file "/out/ippeek-cpp-${label}-linux-amd64" | tee /tmp/f.txt
+                grep -qi "x86-64" /tmp/f.txt
                 grep -qi "static" /tmp/f.txt
                 "/out/ippeek-cpp-${label}-linux-amd64" -version
               done
