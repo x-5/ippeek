@@ -280,6 +280,7 @@ jobs:
     needs:
       - build-static
       - build-mips-static
+    if: ${{ !cancelled() && needs.build-static.result == 'success' && needs.build-mips-static.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
