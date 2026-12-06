@@ -4,7 +4,7 @@
 
 `ippeek v2` 是基于现代 **C++20** 完全重新架构与实现的超轻量 IP 查询服务端与**主动上报（Active Reporter）**引擎。在零重型第三方依赖的前提下，单一代码库即可覆盖云主机、家庭旁路由、Proxmox LXC 容器与资源受限 Linux 设备。
 
-> 说明：当前 `rewrite/cpp` 分支为纯 C++20 代码仓库（原 Go v1 实现保留在 `master` 分支）。
+> 说明：`main` 分支现已专一维护纯 C++20 v2 代码库；原 Go v1 实现已通过标签 `archive/go-v1`（及早期 `archive/go-tiny`）封存保留。
 
 ---
 

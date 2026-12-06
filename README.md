@@ -4,7 +4,7 @@
 
 `ippeek v2` is a ground-up modern **C++20** re-architecture of `ippeek`: an ultra-lightweight IP query API server and **Active IP Reporter** designed for cloud instances, home routers, Proxmox LXC containers, and constrained Linux hosts.
 
-> Note: This `rewrite/cpp` branch is a pure C++20 codebase (the original Go v1 implementation remains preserved on `master`).
+> Note: `main` now maintains the pure C++20 v2 codebase. The legacy Go v1 implementation is archived under tags `archive/go-v1` (and `archive/go-tiny`).
 
 ## Highlights
 
