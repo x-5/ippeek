@@ -39,7 +39,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || inputs.tag || github.ref }}
 
@@ -96,13 +96,13 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || inputs.tag || github.ref }}
 
       - name: Set up QEMU for cross-architecture builds
         if: ${{ matrix.platform != 'linux/amd64' }}
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Build fully static TLS & no-TLS binaries in Alpine 3.20
         env:
@@ -156,7 +156,7 @@ jobs:
           python3 scripts/e2e_smoke.py ./release-staging/ippeek-cpp-notls-linux-amd64
 
       - name: Upload static binaries for ${{ matrix.arch }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: static-${{ matrix.arch }}
           path: release-staging/ippeek-cpp-*
@@ -179,7 +179,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || inputs.tag || github.ref }}
 
@@ -220,7 +220,7 @@ jobs:
           "${{ matrix.qemu }}" -cpu 24Kc "./release-staging/ippeek-cpp-tls-linux-${{ matrix.arch }}" -version
 
       - name: Upload static binaries for linux-${{ matrix.arch }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: static-linux-${{ matrix.arch }}
           path: release-staging/ippeek-cpp-*
@@ -234,12 +234,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || inputs.tag || github.ref }}
 
       - name: Download all static artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: static-*
           merge-multiple: true
@@ -290,7 +290,7 @@ jobs:
           cat release-assets/checksums.txt
 
       - name: Upload bundled release assets artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ippeek-cpp-release-assets
           path: release-assets/*
